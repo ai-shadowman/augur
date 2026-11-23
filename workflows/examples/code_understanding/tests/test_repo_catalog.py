@@ -12,6 +12,7 @@ from provenance import facts as facts_module
 from provenance.models import Layer, Package, RepoFacts
 from provenance.pipeline import FACTS_FILENAME
 from utils.repo_catalog import (
+    _annotate_code_file,
     annotate_focal_repo,
     build_repo_catalog,
     format_annotation,
@@ -421,6 +422,52 @@ class TestFormatAnnotation(unittest.TestCase):
 
     def test_no_matches_is_empty_string(self):
         self.assertEqual(format_annotation([]), "")
+
+
+class TestAnnotateCodeFile(unittest.TestCase):
+    ANNOTATION = "(provided by repository https://github.com/org/train, slug org-train-main)"
+
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Model.txt"
+
+    def generated_header(self, language, import_name):
+        from pipelines.base.data_generation import generate_code_comment
+
+        file_path = "src/Model.java" if language == "java" else "src/model.py"
+        return generate_code_comment({
+            "file_path": file_path, "language": language, "git_repo": TIMETABLE,
+            "git_slug": "org-timetable-main", "multi_repo": True, "imports": [import_name],
+        }, file_path)
+
+    def assert_generated_header_annotated(self, language, import_name, end):
+        header = self.generated_header(language, import_name)
+        self.assertTrue(header.endswith(f"- [import] {import_name}{end}"))
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=repr(newline)):
+                text = (header + "\nunchanged source: café\n").replace("\n", newline)
+                self.path.write_bytes(text.encode("utf-8"))
+
+                _annotate_code_file(self.path, {import_name: self.ANNOTATION})
+
+                expected = text.replace("multi_repo true", "multi_repo false", 1).replace(
+                    f"- [import] {import_name}{end}",
+                    f"- [import] {import_name} {self.ANNOTATION}{end}", 1)
+                self.assertEqual(self.path.read_bytes(), expected.encode("utf-8"))
+
+    def test_java_imports_only_header_is_annotated_before_comment_end(self):
+        self.assert_generated_header_annotated("java", "com.org.train.Train", "*/")
+
+    def test_python_imports_only_header_is_annotated_before_comment_end(self):
+        self.assert_generated_header_annotated("python", "pkg.mod", '"""')
+
+    def test_longer_import_sharing_an_annotation_prefix_is_not_annotated(self):
+        text = self.generated_header("java", "com.org.train.TrainUtils") + "\r\n"
+        self.path.write_bytes(text.encode("utf-8"))
+
+        _annotate_code_file(self.path, {"com.org.train.Train": self.ANNOTATION})
+
+        self.assertEqual(self.path.read_bytes(),
+                         text.replace("multi_repo true", "multi_repo false", 1).encode("utf-8"))
 
 
 class TestAnnotateFocalRepo(RealYaml):

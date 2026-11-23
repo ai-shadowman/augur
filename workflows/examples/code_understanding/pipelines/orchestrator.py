@@ -153,6 +153,7 @@ def single_repo_with_context_pipeline(
         )
     else:
         from loaders.default_asset_loader import DefaultAssetLoader
+        from utils.code_metrics_tracker import CodeMetricsTracker
         from utils.repo_catalog import prepare_focal_codebase, require_focal_in_list
 
         env_repos = os.getenv("GIT_REPO_LIST_CONTENTS")
@@ -170,6 +171,7 @@ def single_repo_with_context_pipeline(
             os.getenv("KFP_DATA_INDEXING_OUTPUT_PATH", "graph_rag_app/source"), focal_slug
         )
 
+        CodeMetricsTracker.reset_instance(git_slug=focal_slug, git_repo=git_repo)
         result = IndexingPipeline().run(
             codebase_path=annotated_path,
             graphrag_source_path=graphrag_source_path,

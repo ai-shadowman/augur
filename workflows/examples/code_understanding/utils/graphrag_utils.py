@@ -688,10 +688,13 @@ class DependencyAnalyzer:
                 self.graphrag_dir,
                 os.path.join(self.graphrag_dir, "output"),
                 os.path.join(self.graphrag_dir, "input"),
-                os.path.dirname(self.graphrag_dir),
-                os.getenv("PARENT_TARGET_PATH", "target"),
-                os.getenv("PARENT_SOURCE_PATH", "source"),
             ]
+            if self.multi_repo:
+                candidate_dirs.extend([
+                    os.path.dirname(self.graphrag_dir),
+                    os.getenv("PARENT_TARGET_PATH", "target"),
+                    os.getenv("PARENT_SOURCE_PATH", "source"),
+                ])
             if self.git_slug:
                 candidate_dirs.extend([
                     os.path.join(os.getenv("PARENT_TARGET_PATH", "target"), self.git_slug),
@@ -700,7 +703,7 @@ class DependencyAnalyzer:
                 ])
             for dur_file in find_all_telemetry_files(candidate_dirs, "durations.json"):
                 dur_tracker.load_and_merge(dur_file, current_stage="Analysis")
-                if not self.git_slug and dur_tracker.git_slug:
+                if not self.multi_repo and not self.git_slug and dur_tracker.git_slug:
                     self.git_slug = dur_tracker.git_slug
             try:
                 dur_tracker.download_from_mlflow(git_slug=self.git_slug, multi_repo=self.multi_repo, current_stage="Analysis")
@@ -714,7 +717,7 @@ class DependencyAnalyzer:
                 from utils.duration_tracker import find_all_telemetry_files
                 for tokens_file in find_all_telemetry_files(candidate_dirs, "tokens.json"):
                     self.token_tracker.load_and_merge(tokens_file, current_stage="Analysis")
-                    if not self.git_slug and self.token_tracker.git_slug:
+                    if not self.multi_repo and not self.git_slug and self.token_tracker.git_slug:
                         self.git_slug = self.token_tracker.git_slug
                 try:
                     self.token_tracker.download_from_mlflow(
@@ -732,7 +735,7 @@ class DependencyAnalyzer:
             from utils.code_metrics_tracker import CodeMetricsTracker, extract_data_generation_code_metrics
             code_tracker = CodeMetricsTracker.get_instance(git_slug=self.git_slug)
             extract_data_generation_code_metrics(candidate_dirs, code_tracker)
-            if not self.git_slug and code_tracker.git_slug:
+            if not self.multi_repo and not self.git_slug and code_tracker.git_slug:
                 self.git_slug = code_tracker.git_slug
             code_tracker.download_from_mlflow(git_slug=self.git_slug, multi_repo=self.multi_repo, current_stage="Analysis")
         except Exception as e:

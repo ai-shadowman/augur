@@ -765,7 +765,7 @@ class CodeMetricsTracker:
         run_id: Optional[str] = None,
     ):
         """Uploads project_metrics.json as an MLflow artifact and via DefaultAssetLoader."""
-        slug = git_slug or self.git_slug
+        slug = git_slug if multi_repo else (git_slug or self.git_slug)
         tags = {
             "git_slug": str(slug or "multi-repo"),
             "category": "telemetry",
@@ -818,7 +818,7 @@ class CodeMetricsTracker:
         run_id: Optional[str] = None,
     ):
         """Downloads and merges project_metrics.json from MLflow or DefaultAssetLoader."""
-        slug = git_slug or self.git_slug
+        slug = git_slug if multi_repo else (git_slug or self.git_slug)
         target_run = run_id or os.environ.get("MLFLOW_RUN_ID")
 
         if not target_run:

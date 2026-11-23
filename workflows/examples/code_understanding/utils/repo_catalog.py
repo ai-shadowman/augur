@@ -12,6 +12,8 @@ import os
 import re
 from pathlib import Path
 
+from provenance.corpus import _CLOSING_DELIMITERS
+
 logger = logging.getLogger(__name__)
 
 CATALOG_FILENAME = "repo_catalog.json"
@@ -208,6 +210,7 @@ def format_annotation(matches: list[dict]) -> str:
 
 _FLAG = re.compile(r"multi_repo (?:true|false)")
 _IMPORT = "- [import] "
+_COMMENT_END = re.compile(rf"{_CLOSING_DELIMITERS}$")
 
 
 def _annotate_code_file(path: Path, annotations: dict[str, str]) -> None:
@@ -225,6 +228,11 @@ def _annotate_code_file(path: Path, annotations: dict[str, str]) -> None:
             break
         body = lines[i].removesuffix("\r")
         name = body.removeprefix(_IMPORT)
+        if name != body and name not in annotations:
+            end = _COMMENT_END.search(body)
+            if end:
+                body = body[:end.start()]
+                name = body.removeprefix(_IMPORT)
         if name != body and name in annotations:
             lines[i] = f"{body} {annotations[name]}{lines[i][len(body):]}"
     with open(path, "w", encoding="utf-8", newline="") as handle:

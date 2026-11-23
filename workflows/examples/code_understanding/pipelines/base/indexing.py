@@ -24,7 +24,7 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
 
     nest_asyncio.apply()
 
-    git_repo = git_repo or os.getenv("GIT_REPO", "")
+    git_repo = "" if multi_repo else git_repo or os.getenv("GIT_REPO", "")
     git_branch = git_branch or os.getenv("GIT_BRANCH", "main")
     git_slug = generate_git_slug(git_repo, git_branch) if git_repo else None
     scan_tags = {"scan_mode": scan_mode} if scan_mode else {}
@@ -45,14 +45,17 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
             codebase_path,
             os.path.join(codebase_path, "input"),
             os.path.join(codebase_path, "output"),
-            os.path.dirname(codebase_path),
             graphrag_source_path,
             os.path.join(graphrag_source_path, "input"),
             os.path.join(graphrag_source_path, "output"),
-            os.path.dirname(graphrag_source_path),
-            os.getenv("PARENT_TARGET_PATH", "target"),
-            os.getenv("PARENT_SOURCE_PATH", "source"),
         ]
+        if multi_repo:
+            candidate_dirs.extend([
+                os.path.dirname(codebase_path),
+                os.path.dirname(graphrag_source_path),
+                os.getenv("PARENT_TARGET_PATH", "target"),
+                os.getenv("PARENT_SOURCE_PATH", "source"),
+            ])
         if git_slug:
             candidate_dirs.extend([
                 os.path.join(os.getenv("PARENT_TARGET_PATH", "target"), git_slug),
@@ -66,9 +69,9 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
             dur_tracker = DurationTracker.get_instance()
             for dur_file in find_all_telemetry_files(candidate_dirs, "durations.json"):
                 dur_tracker.load_and_merge(dur_file, current_stage="Indexing")
-                if not git_slug and dur_tracker.git_slug:
+                if not multi_repo and not git_slug and dur_tracker.git_slug:
                     git_slug = dur_tracker.git_slug
-                if not git_repo and dur_tracker.git_repo:
+                if not multi_repo and not git_repo and dur_tracker.git_repo:
                     git_repo = dur_tracker.git_repo
             try:
                 dur_tracker.download_from_mlflow(git_slug=git_slug, multi_repo=multi_repo, current_stage="Indexing")
@@ -90,9 +93,9 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
             token_tracker.enable_openai_tracking(category="GraphRAG Indexing")
             for tokens_file in find_all_telemetry_files(candidate_dirs, "tokens.json"):
                 token_tracker.load_and_merge(tokens_file, current_stage="Indexing")
-                if not git_slug and token_tracker.git_slug:
+                if not multi_repo and not git_slug and token_tracker.git_slug:
                     git_slug = token_tracker.git_slug
-                if not git_repo and token_tracker.git_repo:
+                if not multi_repo and not git_repo and token_tracker.git_repo:
                     git_repo = token_tracker.git_repo
             try:
                 token_tracker.download_from_mlflow(git_slug=git_slug, multi_repo=multi_repo, current_stage="Indexing", only_current_run=False)
@@ -104,10 +107,11 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
         code_tracker = None
         try:
             from utils.code_metrics_tracker import CodeMetricsTracker, extract_data_generation_code_metrics
-            code_tracker = CodeMetricsTracker.get_instance()
+            code_tracker = CodeMetricsTracker.get_instance(git_slug=git_slug, git_repo=git_repo)
             extract_data_generation_code_metrics(candidate_dirs, code_tracker)
-            git_slug = git_slug or code_tracker.git_slug
-            git_repo = git_repo or code_tracker.git_repo
+            if not multi_repo:
+                git_slug = git_slug or code_tracker.git_slug
+                git_repo = git_repo or code_tracker.git_repo
             code_tracker.download_from_mlflow(git_slug=git_slug, multi_repo=multi_repo, current_stage="Indexing")
         except Exception as e:
             logging.debug("Code metrics handling in indexing: %s", e)
