@@ -772,12 +772,14 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         }
         exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), self.pipeline)
 
-        def index_overview(pipeline, parent_target_path):
+        def index_overview(pipeline, parent_target_path, project_slug=""):
             return pipeline.run(str(self.target), str(self.graph),
-                                git_repo=self.focal_repo, git_branch="main", multi_repo=True)
+                                git_repo=self.focal_repo, git_branch="main", multi_repo=True,
+                                project_slug=project_slug)
 
-        def analyze_overview(pipeline):
-            return pipeline.run(str(self.graph), git_repo=self.focal_repo, multi_repo=True)
+        def analyze_overview(pipeline, project_slug=""):
+            return pipeline.run(str(self.graph), git_repo=self.focal_repo, multi_repo=True,
+                                project_slug=project_slug)
 
         def prepare_focal(git_repo, git_branch, git_repos, parent_target_path, dest_dir):
             shutil.copytree(self.target / self.focal_slug, dest_dir)
@@ -804,20 +806,22 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         self.pipeline["single_repo_with_context_pipeline"](
             git_repo=self.focal_repo, git_branch="main",
             parent_source_path=str(self.source), parent_target_path=str(self.target),
+            project_slug="portfolio", project_workspace="team-a",
         )
 
+        self.assertEqual(os.environ["PROJECT_WORKSPACE"], "team-a")
         overview = self.indexed_metrics[str(self.graph)]
         self.assertEqual(overview["total_repo_files"], 5)
         self.assertEqual(set(overview["languages"]), {"python", "java"})
-        self.assertIn("**5** files analyzed across **2** languages", self.reports["migration_report.md"])
-        self.assertEqual(set(self.reports), {"migration_report.md", f"migration_report_{self.focal_slug}.md"})
-        report = self.logged_results["migration_report.md"]
-        self.assertEqual(report["artifact_path"], "results/pipelines/multi-repo")
-        self.assertEqual(report["tags"]["git_slug"], "multi-repo")
+        self.assertIn("**5** files analyzed across **2** languages", self.reports["migration_report_portfolio.md"])
+        self.assertEqual(set(self.reports), {"migration_report_portfolio.md", f"migration_report_{self.focal_slug}.md"})
+        report = self.logged_results["migration_report_portfolio.md"]
+        self.assertEqual(report["artifact_path"], "results/pipelines/multi-repo/portfolio")
+        self.assertEqual(report["tags"]["git_slug"], "portfolio")
         index = self.logged_results[str(self.graph / "output")]
-        self.assertEqual(index["artifact_path"], "results/datasets/repos/multi-repo")
-        self.assertEqual(index["tags"]["git_slug"], "multi-repo")
-        self.assertEqual(self.visualization.call_args_list[0].args[0].git_slug, "")
+        self.assertEqual(index["artifact_path"], "results/datasets/repos/multi-repo/portfolio")
+        self.assertEqual(index["tags"]["git_slug"], "portfolio")
+        self.assertEqual(self.visualization.call_args_list[0].args[0].git_slug, "portfolio")
         self.assert_focal_metrics()
 
     def test_plain_single_repo_report_excludes_sibling_artifacts(self):
