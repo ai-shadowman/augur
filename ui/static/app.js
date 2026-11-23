@@ -75,6 +75,7 @@ async function runMermaid(container) {
 const state = {
   repos: [], selected: new Set(), indexes: [], queryable: [],
   defaultKey: null, poll: null, pollRunId: null, chat: [], thinking: null,
+  deleting: null,
   animateLatest: false, allRuns: [], runPage: 0, selectedRunId: null,
   runsRefreshTimer: null,
   namespace: (() => { try { return sessionStorage.getItem("cu-namespace") || ""; } catch { return ""; } })(),
@@ -331,20 +332,34 @@ const banner = (msg, danger) => {
     : "";
 };
 
-function setThinking(info) {
-  state.thinking = info;
+function isBusy() {
+  return Boolean(state.deleting || state.thinking);
+}
+
+function renderThinkingBar() {
+  const active = state.deleting || state.thinking;
   const bar = $("thinking-bar");
-  if (!info) {
+  if (!active) {
     bar.classList.add("hidden");
     $("slider-send").disabled = false;
     $("start-analysis").disabled = false;
     return;
   }
   bar.classList.remove("hidden");
-  $("thinking-label").textContent = info.label || "Thinking";
-  $("thinking-status").textContent = info.status || "Working on your request…";
+  $("thinking-label").textContent = active.label || "Thinking";
+  $("thinking-status").textContent = active.status || "Working on your request…";
   $("slider-send").disabled = true;
   $("start-analysis").disabled = true;
+}
+
+function setThinking(info) {
+  state.thinking = info;
+  renderThinkingBar();
+}
+
+function setDeleting(info) {
+  state.deleting = info;
+  renderThinkingBar();
 }
 
 function getCookie(name) {
@@ -939,7 +954,7 @@ let pendingDeleteRepo = null;
 let pendingDeleteRun = null;
 
 function openDeleteRunModal(runTarget) {
-  if (state.thinking && state.thinking.kind === "delete") return;
+  if (state.deleting) return;
   pendingDeleteRun = runTarget;
   const heading = runTarget.title || runTarget.runName || runTarget.runId;
   const sub = runTarget.runName && runTarget.runName !== heading ? runTarget.runName : runTarget.runId;
@@ -963,31 +978,31 @@ function closeDeleteRunModal(restoreFocus = true) {
 
 async function deleteRun(runTarget) {
   const runId = runTarget.runId;
-  if (!runId) return;
+  if (!runId || state.deleting) return;
   const idx = state.allRuns.findIndex((r) => r.run_id === runId);
   const removed = idx >= 0 ? state.allRuns[idx] : null;
   const wasSelected = state.selectedRunId === runId;
-  let nextThinking = state.thinking && state.thinking.kind !== "delete" ? state.thinking : null;
   if (state.pollRunId === runId) {
     if (state.poll) clearInterval(state.poll);
     state.poll = null;
     state.pollRunId = null;
-    if (nextThinking && nextThinking.kind === "pipeline") nextThinking = null;
+    if (state.thinking && state.thinking.kind === "pipeline") setThinking(null);
   }
   if ($("report-viewer-subtitle").textContent === (runTarget.runName || runId)) {
     $("report-viewer-title").textContent = "";
     $("report-viewer-subtitle").textContent = "";
     $("report-viewer-content").innerHTML = "";
   }
+  _runsMutationSeq += 1;
   if (idx >= 0) state.allRuns.splice(idx, 1);
   if (wasSelected) state.selectedRunId = null;
   renderRunPage(state.runPage);
   syncRunsAutoRefresh();
   banner("");
-  setThinking({
-    kind: "delete",
+  setDeleting({
     label: "Deleting run",
     status: "Removing pipeline run and MLflow records…",
+    runId,
   });
   try {
     await api(
@@ -1005,17 +1020,17 @@ async function deleteRun(runTarget) {
     if (removed && !state.allRuns.some((r) => r.run_id === runId)) {
       state.allRuns.splice(Math.min(idx, state.allRuns.length), 0, removed);
     }
-    if (wasSelected) state.selectedRunId = runId;
+    if (wasSelected && !state.selectedRunId) state.selectedRunId = runId;
     renderRunPage(state.runPage);
     syncRunsAutoRefresh();
     banner(String(e.message || e), true);
   } finally {
-    setThinking(nextThinking);
+    setDeleting(null);
   }
 }
 
 function openDeleteRepoModal(repo) {
-  if (state.thinking && state.thinking.kind === "delete") return;
+  if (state.deleting) return;
   pendingDeleteRepo = repo;
   const branch = repo.git_branch || "main";
   $("delete-repo-target").innerHTML =
@@ -1031,19 +1046,20 @@ function closeDeleteRepoModal() {
 
 async function deleteRepo(repo) {
   const key = repoKey(repo);
+  if (state.deleting) return;
   const idx = state.repos.findIndex((r) => repoKey(r) === key);
   if (idx < 0) return;
   const removed = state.repos[idx];
   const wasSelected = state.selected.has(key);
-  let nextThinking = state.thinking && state.thinking.kind !== "delete" ? state.thinking : null;
+  _runsMutationSeq += 1;
   state.repos.splice(idx, 1);
   state.selected.delete(key);
   renderRepos();
   banner("");
-  setThinking({
-    kind: "delete",
+  setDeleting({
     label: "Deleting repository",
     status: "Removing repository, pipeline runs, and MLflow records…",
+    repoKey: key,
   });
   try {
     const qs = new URLSearchParams({
@@ -1056,7 +1072,7 @@ async function deleteRepo(repo) {
       if (state.poll) clearInterval(state.poll);
       state.poll = null;
       state.pollRunId = null;
-      if (nextThinking && nextThinking.kind === "pipeline") nextThinking = null;
+      if (state.thinking && state.thinking.kind === "pipeline") setThinking(null);
     }
   } catch (e) {
     if (!state.repos.some((r) => repoKey(r) === key)) {
@@ -1066,7 +1082,7 @@ async function deleteRepo(repo) {
     renderRepos();
     banner(String(e.message || e), true);
   } finally {
-    setThinking(nextThinking);
+    setDeleting(null);
   }
 }
 
@@ -1202,6 +1218,8 @@ function renderChat() {
 
 const RUN_PAGE_SIZE = 5;
 let _runsRefreshInFlight = false;
+let _runsMutationSeq = 0;
+let _loadSeq = 0;
 
 function hasInProgressRuns(runs) {
   return (runs || []).some((r) => r.status === "Running" || r.status === "Pending");
@@ -1244,8 +1262,9 @@ function renderRunPage(page) {
 }
 
 async function refreshActiveRuns() {
-  if (_runsRefreshInFlight || document.hidden || (state.thinking && state.thinking.kind === "delete")) return;
+  if (_runsRefreshInFlight || document.hidden || state.deleting) return;
   _runsRefreshInFlight = true;
+  const seq = _runsMutationSeq;
   try {
     const prevActiveIds = new Set(
       state.allRuns
@@ -1253,7 +1272,7 @@ async function refreshActiveRuns() {
         .map((r) => r.run_id)
     );
     const v2runs = await api("/api/v2/pipelines/runs");
-    if (state.thinking && state.thinking.kind === "delete") return;
+    if (state.deleting || seq !== _runsMutationSeq) return;
     state.allRuns = [...(v2runs.runs || [])];
     renderRunPage(state.runPage);
     const newlyFinished = state.allRuns.some(
@@ -1261,6 +1280,7 @@ async function refreshActiveRuns() {
     );
     if (newlyFinished) {
       const indexes = await api("/api/indexes").catch(() => null);
+      if (state.deleting || seq !== _runsMutationSeq) return;
       if (indexes) {
         state.indexes = indexes.indexes || [];
         state.queryable = indexes.queryable || [];
@@ -1293,6 +1313,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 async function load() {
+  const loadSeq = ++_loadSeq;
   try {
     const [status, indexes, v2runs, nsData] = await Promise.all([
       api("/api/status"),
@@ -1300,6 +1321,7 @@ async function load() {
       api("/api/v2/pipelines/runs").catch(() => null),
       api("/api/namespaces").catch(() => ({ namespaces: [], current: "" })),
     ]);
+    if (loadSeq !== _loadSeq) return;
     $("status").className = "cu-status" + (status.ok ? " hidden" : " warn");
     $("status").innerHTML = `<div style="font-size:0.75rem">${status.ok ? "Connected" : "Not connected"}</div><div></div>
       <div>${status.ok ? "" : esc(status.message || "")}</div>`;
@@ -1313,11 +1335,13 @@ async function load() {
       $("ns-row").classList.add("hidden");
     }
 
-    state.repos = indexes.repos || [];
+    state.repos = (indexes.repos || []).filter((r) => repoKey(r) !== state.deleting?.repoKey);
     state.defaultKey = indexes.default_key;
     state.indexes = indexes.indexes || [];
     state.queryable = indexes.queryable || [];
-    if (v2runs) state.allRuns = [...(v2runs.runs || [])];
+    if (v2runs) {
+      state.allRuns = (v2runs.runs || []).filter((r) => r.run_id !== state.deleting?.runId);
+    }
     renderRunPage(state.runPage);
     syncRunsAutoRefresh();
     $("run-view-report").onclick = async function() {
@@ -1407,7 +1431,7 @@ async function load() {
     renderRepos();
     renderChatSelect();
     renderChat();
-    if (!state.thinking) banner("");
+    if (!isBusy()) banner("");
   } catch (e) {
     banner(String(e.message || e), true);
   }
@@ -1421,7 +1445,7 @@ function pollQuery(queryId) {
     polls += 1;
     if (polls > MAX_POLLS) {
       clearInterval(interval);
-      setThinking(null);
+      if (state.thinking && state.thinking.kind === "query") setThinking(null);
       renderChat();
       banner("Query timed out. The analysis is taking longer than expected.", true);
       return;
@@ -1431,18 +1455,18 @@ function pollQuery(queryId) {
       if (snap.status === "succeeded") {
         clearInterval(interval);
         state.chat.push({ role: "assistant", content: snap.result || "" });
-        setThinking(null);
+        if (state.thinking && state.thinking.kind === "query") setThinking(null);
         state.animateLatest = true;
         renderChat();
       } else if (snap.status === "failed") {
         clearInterval(interval);
-        setThinking(null);
+        if (state.thinking && state.thinking.kind === "query") setThinking(null);
         renderChat();
         banner(snap.error || "Query failed.", true);
       }
     } catch (e) {
       clearInterval(interval);
-      setThinking(null);
+      if (state.thinking && state.thinking.kind === "query") setThinking(null);
       renderChat();
       banner(String(e.message || e), true);
     }
@@ -1459,7 +1483,7 @@ async function pollV2(runId) {
     try {
       const snap = await api(`/api/v2/pipelines/runs/${runId}`);
       if (state.pollRunId !== runId) return;
-      if (state.thinking && state.thinking.kind !== "delete") {
+      if (state.thinking && state.thinking.kind === "pipeline") {
         const stagePart = snap.current_stage ? ` · ${snap.current_stage}` : "";
         setThinking({
           ...state.thinking,
@@ -1480,7 +1504,7 @@ async function pollV2(runId) {
         clearInterval(state.poll);
         state.poll = null;
         state.pollRunId = null;
-        setThinking(null);
+        if (state.thinking && state.thinking.kind === "pipeline") setThinking(null);
         if (snap.status === "succeeded" || snap.status === "skipped") {
           banner("Pipeline completed successfully.");
         } else if (snap.status === "running") {
@@ -1495,7 +1519,7 @@ async function pollV2(runId) {
       clearInterval(state.poll);
       state.poll = null;
       state.pollRunId = null;
-      setThinking(null);
+      if (state.thinking && state.thinking.kind === "pipeline") setThinking(null);
       banner(String(e.message || e), true);
     } finally {
       tickInFlight = false;
@@ -1532,7 +1556,8 @@ function closeChatSlider() {
   $("chat-slider").classList.remove("open");
   $("chat-slider-overlay").classList.add("hidden");
   if (state.thinking && state.thinking.kind === "query") {
-    $("thinking-status").textContent = "Query cancelled.";
+    state.thinking = { ...state.thinking, status: "Query cancelled." };
+    renderThinkingBar();
   }
 }
 $("chat-slider-close").onclick = closeChatSlider;
@@ -1540,7 +1565,7 @@ $("chat-slider-overlay").onclick = closeChatSlider;
 
 async function sendQuestion(text) {
   const question = (text || "").trim();
-  if (!question || state.thinking) return;
+  if (!question || isBusy()) return;
   if (!$("slider-chat-repo").value) {
     banner("Select a repository before sending.", true);
     $("banner").dataset.reason = "no-chat-repo";
@@ -1590,7 +1615,7 @@ document.querySelectorAll(".cu-refresh-btn").forEach((btn) => {
 });
 $("back-to-runs").onclick = () => showTab("runs");
 $("run-rerun").onclick = () => {
-  if (state.thinking) return;
+  if (isBusy()) return;
   const btn = $("run-rerun");
   if (!btn.dataset.runId) return;
   // Reset radio to default
@@ -1764,7 +1789,7 @@ function closeAnalyzeModal() {
   $("analyze-modal").classList.add("hidden");
 }
 $("open-analyze").onclick = () => {
-  if (state.thinking) return;
+  if (isBusy()) return;
   const selected = selectedRepos();
   if (!selected.length) {
     banner("Select at least one repository before running.", true);

@@ -16,6 +16,7 @@ from .custom_evaluator import CustomEvaluator, _DEFAULT_EVAL_DATASET, build_repo
 from utils.graphrag_utils import DependencyAnalyzer
 from utils.eval_utils import load_evaluation_results
 from utils.pipeline_utils import (
+    get_pipeline_run_id,
     is_mlflow_tracking_request as _is_mlflow_tracking_request,
     patch_mlflow_session_forwarded_token as _patch_session_forwarded_token,
     resolve_mlflow_prefix,
@@ -260,9 +261,14 @@ class MlFlowCustomEvaluator(CustomEvaluator):
                 mlflow.end_run()
 
             metrics = {}
+            pipeline_run_id = get_pipeline_run_id()
+            eval_tags = (
+                {"pipeline_run_id": pipeline_run_id, "kfp_run_id": pipeline_run_id}
+                if pipeline_run_id else {}
+            )
             try:
                 with mlflow.start_run(
-                    experiment_id=experiment.experiment_id, run_name=self._RUN_NAME
+                    experiment_id=experiment.experiment_id, run_name=self._RUN_NAME, tags=eval_tags
                 ):
                     results = mlflow.evaluate(
                         data=eval_data,
@@ -399,6 +405,9 @@ class MlFlowCustomEvaluator(CustomEvaluator):
         slug = git_slug or code_utils.generate_slug_from_repo(git_repo, git_branch)
 
         _eval_tags = {"category": "evaluation", "git_slug": slug, "multi_repo": str(multi_repo)}
+        pipeline_run_id = get_pipeline_run_id()
+        if pipeline_run_id:
+            _eval_tags.update(pipeline_run_id=pipeline_run_id, kfp_run_id=pipeline_run_id)
 
         if mlflow.active_run():
             mlflow.end_run()

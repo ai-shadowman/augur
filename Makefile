@@ -519,7 +519,7 @@ _deploy-console-plugin-manifests: ## Internal helper to render and roll out Open
 		--set repoUrl="$(AUGUR_GIT_REPO_URL)" \
 		--set repoRef="$(AUGUR_GIT_REPO_BRANCH)" \
 		--set clusterDomain="$$CLUSTER_DOMAIN" \
-		--set console.enabled="$$ROUTE_ENABLED" \
+		--set console.enabled=true \
 		--set console.route.enabled="$$ROUTE_ENABLED" \
 		--set console.route.auth="$$ROUTE_AUTH" \
 		--set-string console.image="$(CONSOLE_IMG)" \
@@ -531,16 +531,13 @@ _deploy-console-plugin-manifests: ## Internal helper to render and roll out Open
 		-s templates/pipeline-rbac.yaml \
 		-s templates/console-app.yaml \
 		-s templates/console-plugin.yaml | oc apply -f - && \
-	if [ "$$ROUTE_ENABLED" = "true" ]; then \
-		oc rollout restart deployment/code-understanding-console -n "$$KFP_NAMESPACE"; \
-	else \
+	if [ "$$ROUTE_ENABLED" != "true" ]; then \
 		oc delete route code-understanding-console -n "$$KFP_NAMESPACE" --ignore-not-found=true; \
 	fi && \
+	oc rollout restart deployment/code-understanding-console -n "$$KFP_NAMESPACE" && \
 	oc rollout restart deployment/code-understanding-console-plugin -n "$$KFP_NAMESPACE" && \
 	oc rollout restart deployment/code-understanding-plugin-api -n "$$KFP_NAMESPACE" && \
-	if [ "$$ROUTE_ENABLED" = "true" ]; then \
-		oc rollout status deployment/code-understanding-console -n "$$KFP_NAMESPACE" --timeout=300s; \
-	fi && \
+	oc rollout status deployment/code-understanding-console -n "$$KFP_NAMESPACE" --timeout=300s && \
 	oc rollout status deployment/code-understanding-console-plugin -n "$$KFP_NAMESPACE" --timeout=300s && \
 	oc rollout status deployment/code-understanding-plugin-api -n "$$KFP_NAMESPACE" --timeout=300s && \
 	$(MAKE) enable-console-plugin && \

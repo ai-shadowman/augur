@@ -559,7 +559,7 @@ class TestUIStaticAndTemplates(unittest.TestCase):
         self.assertEqual(makefile.count("-s templates/console-app.yaml"), 2)
         self.assertEqual(makefile.count('--set console.route.enabled="$$ROUTE_ENABLED"'), 2)
         self.assertEqual(makefile.count('--set console.route.auth="$$ROUTE_AUTH"'), 2)
-        self.assertIn('--set console.enabled="$$ROUTE_ENABLED"', makefile)
+        self.assertIn('--set console.enabled=true', makefile)
         self.assertIn("  route:\n    enabled: true\n    auth: false", values_yaml.replace("\r\n", "\n"))
         self.assertIn("{{- if .Values.console.route.enabled }}", console_app_tpl)
         self.assertIn('value: {{ if .Values.console.route.auth }}"true"{{ else }}"false"{{ end }}', console_app_tpl)
@@ -1921,7 +1921,6 @@ class TestReviewFixesAndFastAPIRoutes(unittest.TestCase):
         self.assertIn('id="delete-run-confirm"', html)
         self.assertIn("openDeleteRunModal", js)
         self.assertIn("closeDeleteRunModal(false)", js)
-        self.assertIn('state.thinking.kind === "delete"', js)
         self.assertIn("deleteRun(", js)
         self.assertIn('id === "run-delete" ? !selected', js)
 
@@ -1979,43 +1978,30 @@ class TestReviewFixesAndFastAPIRoutes(unittest.TestCase):
 
         loader = MlFlowAssetLoader(namespace="team-ns", workspace="default")
         with mock.patch("loaders.mlflow_asset_loader.MlflowClient", return_value=fake_mlf):
-            # Sibling run exists -> deletes tagged runs + in-window untagged eval, keeps other run & adhoc
-            cnt_sibling = loader.purge_run_records(
-                "run-del",
-                git_repo="https://github.com/dbrletic/cron-job-creator",
-                git_branch="main",
-                start_time_ms=10_000,
-                end_time_ms=30_000,
-                purge_untagged_for_target=False,
-            )
-        self.assertEqual(cnt_sibling, 3)
+            # Exact run ownership permits deletion; the shared catalog survives.
+            cnt_sibling = loader.purge_run_records("run-del")
+        self.assertEqual(cnt_sibling, 2)
         self.assertEqual(
             {c.args[0] for c in fake_mlf.delete_run.call_args_list},
-            {"mlf-md-report", "mlf-idx", "mlf-eval-in-win"},
+            {"mlf-md-report", "mlf-idx"},
         )
         fake_mlf.delete_traces.assert_called_once_with(experiment_id="13", trace_ids=["tr-del-1"])
 
-        # Last run for target -> also deletes remaining untagged records for that target, still keeping run-keep
+        # Repeated cleanup never broadens ownership to untagged records.
         fake_mlf.delete_run.reset_mock()
         with mock.patch("loaders.mlflow_asset_loader.MlflowClient", return_value=fake_mlf):
-            cnt_last = loader.purge_run_records(
-                "run-del",
-                git_repo="https://github.com/dbrletic/cron-job-creator",
-                git_branch="main",
-                start_time_ms=10_000,
-                end_time_ms=30_000,
-                purge_untagged_for_target=True,
-            )
-        self.assertEqual(cnt_last, 5)
+            cnt_last = loader.purge_run_records("run-del")
+        self.assertEqual(cnt_last, 2)
         self.assertEqual(
             {c.args[0] for c in fake_mlf.delete_run.call_args_list},
-            {"mlf-md-report", "mlf-idx", "mlf-eval-in-win", "mlf-eval-old", "mlf-adhoc"},
+            {"mlf-md-report", "mlf-idx"},
         )
 
         # Service order: terminate active KFP run (with 1970 finished_at) -> purge MLflow -> delete KFP run
         events: list[str] = []
         active_run_obj = types.SimpleNamespace(
             run_id="run-del",
+            experiment_id="exp-1",
             display_name="single_repo_20261119_190159",
             state="RUNNING",
             created_at=datetime(2026, 11, 19, 19, 1, 59, tzinfo=UTC),
@@ -2032,15 +2018,19 @@ class TestReviewFixesAndFastAPIRoutes(unittest.TestCase):
         fake_kfp.get_run.return_value = active_run_obj
         fake_kfp.get_experiment.return_value = types.SimpleNamespace(experiment_id="exp-1")
         fake_kfp.list_runs.return_value = types.SimpleNamespace(runs=[active_run_obj], next_page_token="")
-        fake_kfp.terminate_run.side_effect = lambda rid: events.append(f"terminate:{rid}")
+        def _terminate(rid):
+            events.append(f"terminate:{rid}")
+            active_run_obj.state = "CANCELED"
+
+        fake_kfp.terminate_run.side_effect = _terminate
         fake_kfp.delete_run.side_effect = lambda rid: events.append(f"kfp_delete:{rid}")
 
         fake_default_loader = mock.MagicMock()
 
         def _capture_purge(*args, **kwargs):
-            self.assertGreater(kwargs["end_time_ms"], kwargs["start_time_ms"])
-            self.assertEqual(kwargs["git_repo"], "https://github.com/dbrletic/cron-job-creator")
-            events.append(f"mlflow:{kwargs['purge_untagged_for_target']}")
+            self.assertEqual(args, ("run-del",))
+            self.assertEqual(kwargs, {})
+            events.append("mlflow")
             return 4
 
         fake_default_loader.purge_run_records.side_effect = _capture_purge
@@ -2053,11 +2043,12 @@ class TestReviewFixesAndFastAPIRoutes(unittest.TestCase):
              mock.patch.object(delete_run_mod, "DefaultAssetLoader", return_value=fake_default_loader):
             res = delete_run_mod.delete_kfp_run("run-del", namespace="team-ns", workspace="default")
         self.assertEqual(res["deleted_mlflow_runs"], 4)
-        self.assertEqual(events, ["terminate:run-del", "mlflow:True", "kfp_delete:run-del"])
+        self.assertEqual(events, ["terminate:run-del", "mlflow", "kfp_delete:run-del"])
 
-        # Multi-repo run derives project_slug from runnable_repos JSON and passes multi_repo=True
+        # Multi-repo cleanup uses the same exact run ownership.
         multi_run_obj = types.SimpleNamespace(
             run_id="run-multi-del",
+            experiment_id="exp-1",
             display_name="multi_repo_20261119_200000",
             state="SUCCEEDED",
             created_at=datetime(2026, 11, 19, 20, 0, 0, tzinfo=UTC),
@@ -2077,11 +2068,7 @@ class TestReviewFixesAndFastAPIRoutes(unittest.TestCase):
              mock.patch.object(delete_run_mod, "create_client", return_value=fake_kfp), \
              mock.patch.object(delete_run_mod, "DefaultAssetLoader", return_value=multi_loader):
             delete_run_mod.delete_kfp_run("run-multi-del", namespace="team-ns", workspace="default")
-        multi_kwargs = multi_loader.purge_run_records.call_args.kwargs
-        self.assertTrue(multi_kwargs["multi_repo"])
-        self.assertIn("svc-a-main", multi_kwargs["project_slug"])
-        self.assertIn("svc-b-main", multi_kwargs["project_slug"])
-        self.assertTrue(multi_kwargs["purge_untagged_for_target"])
+        multi_loader.purge_run_records.assert_called_once_with("run-multi-del")
 
         # Failed MLflow purge leaves KFP run un-deleted so the user can retry
         fake_kfp.delete_run.reset_mock()
@@ -2097,6 +2084,7 @@ class TestReviewFixesAndFastAPIRoutes(unittest.TestCase):
         # Workspace mismatch raises LookupError -> FastAPI 404
         other_ws_run = types.SimpleNamespace(
             run_id="run-ws-b",
+            experiment_id="exp-b",
             display_name="single_repo_ws_b",
             state="SUCCEEDED",
             created_at=None,

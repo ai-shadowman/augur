@@ -1014,30 +1014,11 @@ class MlFlowAssetLoader(AssetLoader):
         self._delete_traces_for_kfp_runs(client, telemetry_exp_id, clean_run_ids)
         return deleted_count
 
-    def purge_run_records(
-        self,
-        run_id: str,
-        git_repo: str = "",
-        git_branch: str = "main",
-        multi_repo: bool = False,
-        project_slug: str = "",
-        start_time_ms: int | None = None,
-        end_time_ms: int | None = None,
-        purge_untagged_for_target: bool = False,
-    ) -> int:
-        """Soft-deletes MLflow runs and traces associated with a single KFP pipeline run."""
-        from utils.pipeline_utils import sanitize_slug
-
+    def purge_run_records(self, run_id: str) -> int:
+        """Soft-deletes only MLflow runs and traces with exact pipeline-run ownership."""
         clean_id = (run_id or "").strip()
         if not clean_id:
             return 0
-
-        clean_project_slug = sanitize_slug(project_slug)
-        git_slug = (
-            (clean_project_slug or "multi-repo")
-            if multi_repo
-            else (_repo_slug(git_repo, git_branch) if git_repo else clean_project_slug)
-        )
 
         client = MlflowClient()
         active_exp_ids, telemetry_exp_id = self._resolve_purge_experiments(client)
@@ -1049,10 +1030,6 @@ class MlFlowAssetLoader(AssetLoader):
             f"tags.\"pipeline_run_id\" = '{safe_id}'",
             f"tags.\"kfp_run_id\" = '{safe_id}'",
         ]
-        if git_slug and (purge_untagged_for_target or start_time_ms is not None):
-            safe_slug = escape_mlflow_filter_value(git_slug)
-            filters.append(f"tags.\"git_slug\" = '{safe_slug}'")
-
         matched_runs: dict[str, object] = {}
         for flt in filters:
             for run in _search_all_runs(client, active_exp_ids, flt):
@@ -1060,53 +1037,16 @@ class MlFlowAssetLoader(AssetLoader):
                 if isinstance(rid, str) and rid:
                     matched_runs[rid] = run
 
-        win_start = (start_time_ms - 5_000) if start_time_ms is not None else None
-        win_end = (
-            ((end_time_ms if end_time_ms is not None else start_time_ms) + 60_000)
-            if start_time_ms is not None
-            else None
-        )
-
         deleted_count = 0
         for mlf_run_id, run in matched_runs.items():
             tags = _run_tags(run)
-            slug_tag = str(tags.get("git_slug") or "").strip()
-            if tags.get("category") == "enrichments" and not slug_tag:
+            if tags.get("category") == "enrichments" and not str(tags.get("git_slug") or "").strip():
                 continue
-
             p_rid = str(tags.get("pipeline_run_id") or "").strip()
             k_rid = str(tags.get("kfp_run_id") or "").strip()
             if p_rid == clean_id or k_rid == clean_id:
                 client.delete_run(mlf_run_id)
                 deleted_count += 1
-                continue
-            if p_rid or k_rid:
-                continue
-
-            if not git_slug or slug_tag != git_slug:
-                continue
-            if "multi_repo" in tags:
-                run_is_multi = str(tags.get("multi_repo") or "").strip().lower() in (
-                    "true",
-                    "1",
-                    "yes",
-                )
-                if run_is_multi != bool(multi_repo):
-                    continue
-            if not purge_untagged_for_target:
-                if str(tags.get("adhoc_query") or "").strip().lower() == "true":
-                    continue
-                run_start = getattr(getattr(run, "info", None), "start_time", None)
-                if (
-                    win_start is None
-                    or win_end is None
-                    or not isinstance(run_start, (int, float))
-                    or not (win_start <= run_start <= win_end)
-                ):
-                    continue
-
-            client.delete_run(mlf_run_id)
-            deleted_count += 1
 
         self._delete_traces_for_kfp_runs(client, telemetry_exp_id, [clean_id])
         return deleted_count
