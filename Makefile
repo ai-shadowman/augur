@@ -19,6 +19,55 @@ $(info ==> Using CLUSTER_DOMAIN: $(CLUSTER_DOMAIN))
 PIPELINE_GIT_REPO   	?=
 PIPELINE_GIT_BRANCH 	?=
 PIPELINE_GIT_REPO_LIST	?=
+DEFAULT_GIT_REPO_LIST   := .augurconfig/repo_list.json
+EXAMPLE_GIT_REPO_LIST   := .augurconfig/repo_list.example.json
+REPO_LIST_VALIDATOR     := workflows/examples/code_understanding/scripts/validate_repo_list.py
+
+define RESOLVE_AND_VALIDATE_REPO_LIST
+if [ "$(if $(findstring command line,$(origin PIPELINE_GIT_REPO_LIST)),1,)" = "1" ]; then \
+		ACTIVE_PIPELINE_REPO_LIST="$$CLI_PIPELINE_REPO_LIST"; \
+	else \
+		ACTIVE_PIPELINE_REPO_LIST="$$PIPELINE_GIT_REPO_LIST"; \
+	fi && \
+	if [ "$(if $(findstring command line,$(origin GIT_REPO_LIST)),1,)" = "1" ]; then \
+		ACTIVE_GIT_REPO_LIST="$$CLI_GIT_REPO_LIST"; \
+	else \
+		ACTIVE_GIT_REPO_LIST="$$GIT_REPO_LIST"; \
+	fi && \
+	REPO_LIST="" && \
+	REPO_LIST_SOURCE="" && \
+	if [ -n "$$ACTIVE_PIPELINE_REPO_LIST" ]; then \
+		echo "==> PIPELINE_GIT_REPO_LIST is set, using instead of GIT_REPO_LIST"; \
+		REPO_LIST="$$ACTIVE_PIPELINE_REPO_LIST"; \
+		REPO_LIST_SOURCE="PIPELINE_GIT_REPO_LIST"; \
+	elif [ -n "$$ACTIVE_GIT_REPO_LIST" ]; then \
+		REPO_LIST="$$ACTIVE_GIT_REPO_LIST"; \
+		REPO_LIST_SOURCE="GIT_REPO_LIST"; \
+	elif [ -e "$(DEFAULT_GIT_REPO_LIST)" ] || [ -L "$(DEFAULT_GIT_REPO_LIST)" ]; then \
+		REPO_LIST="$(DEFAULT_GIT_REPO_LIST)"; \
+		REPO_LIST_SOURCE="default"; \
+	fi && \
+	if [ -n "$$REPO_LIST" ]; then \
+		if [ ! -e "$$REPO_LIST" ]; then \
+			echo "ERROR: Repository list file not found ($$REPO_LIST_SOURCE): $$REPO_LIST" >&2; \
+			if [ "$$REPO_LIST" = "$(DEFAULT_GIT_REPO_LIST)" ] || [ "$$REPO_LIST" = "./$(DEFAULT_GIT_REPO_LIST)" ]; then \
+				echo "Hint: Copy $(EXAMPLE_GIT_REPO_LIST) to $(DEFAULT_GIT_REPO_LIST) and edit it, or set GIT_REPO_LIST / PIPELINE_GIT_REPO_LIST." >&2; \
+			fi; \
+			exit 1; \
+		fi && \
+		if [ ! -f "$$REPO_LIST" ] || [ ! -r "$$REPO_LIST" ]; then \
+			echo "ERROR: Repository list path is not a readable regular file ($$REPO_LIST_SOURCE): $$REPO_LIST" >&2; \
+			exit 1; \
+		fi && \
+		if [ ! -s "$$REPO_LIST" ]; then \
+			echo "ERROR: Repository list file is empty ($$REPO_LIST_SOURCE): $$REPO_LIST" >&2; \
+			exit 1; \
+		fi && \
+		python3 "$(REPO_LIST_VALIDATOR)" "$$REPO_LIST" || exit 1; \
+	else \
+		echo "==> No repo list configured (PIPELINE_GIT_REPO_LIST and GIT_REPO_LIST unset; $(DEFAULT_GIT_REPO_LIST) not found); skipping GIT_REPO_LIST_CONTENTS."; \
+	fi
+endef
 PIPELINE_RUN_ID     	?=
 PROJECT_SLUG        	?=
 PROJECT_WORKSPACE   	?=
@@ -84,8 +133,10 @@ install:
 	$(MAKE) deploy-console-plugin
 
 apply-secrets:
-	@set -a && . $(ENV_FILE) && set +a && \
-	\
+	@CLI_PIPELINE_REPO_LIST="$$PIPELINE_GIT_REPO_LIST" && \
+	CLI_GIT_REPO_LIST="$$GIT_REPO_LIST" && \
+	set -a && . $(ENV_FILE) && set +a && \
+	$(RESOLVE_AND_VALIDATE_REPO_LIST) && \
 	echo "==> Recreating secret code-understanding-env..." && \
 	oc delete secret code-understanding-env -n $$KFP_NAMESPACE --ignore-not-found=true && \
 	oc create secret generic code-understanding-env \
@@ -97,15 +148,11 @@ apply-secrets:
 		--from-literal=AUGUR_GIT_REPO_BRANCH="$(AUGUR_GIT_REPO_BRANCH)" \
 		-n $$KFP_NAMESPACE && \
 	\
-	REPO_LIST="$$GIT_REPO_LIST" && \
-	if [ -n "$$PIPELINE_GIT_REPO_LIST" ] && [ -f "$$PIPELINE_GIT_REPO_LIST" ]; then \
-		echo "==> PIPELINE_GIT_REPO_LIST is set, using instead of GIT_REPO_LIST"; \
-		REPO_LIST="$$PIPELINE_GIT_REPO_LIST"; \
-	fi && \
-	if [ -n "$$REPO_LIST" ] && [ -f "$$REPO_LIST" ]; then \
+	if [ -n "$$REPO_LIST" ]; then \
+		echo "==> Loading GIT_REPO_LIST_CONTENTS from $$REPO_LIST..." && \
 		oc set data secret/code-understanding-env -n $$KFP_NAMESPACE \
 			--from-file=GIT_REPO_LIST_CONTENTS="$$REPO_LIST"; \
-	fi || true && \
+	fi && \
 	oc patch secret code-understanding-env -n $$KFP_NAMESPACE \
 		--type=merge \
 		-p "{\"stringData\":{\"MLFLOW_WORKSPACE\":\"$$KFP_NAMESPACE\"}}"
@@ -269,26 +316,23 @@ run-adhoc-query:
 	exit $$LOG_EXIT
 
 run-pipelines:
-	@set -a && . $(ENV_FILE) && set +a && \
+	@CLI_PIPELINE_REPO_LIST="$$PIPELINE_GIT_REPO_LIST" && \
+	CLI_GIT_REPO_LIST="$$GIT_REPO_LIST" && \
+	set -a && . $(ENV_FILE) && set +a && \
+	$(RESOLVE_AND_VALIDATE_REPO_LIST) && \
 	JOB_ID="$$(date +%Y%m%d%H%M%S)$$(printf '%04x' $$((RANDOM)))" && \
 	\
-	[ -n "$(PIPELINE_GIT_REPO)" ]   && oc patch secret code-understanding-env -n $$KFP_NAMESPACE \
-		--type=merge -p '{"stringData":{"GIT_REPO":"$(PIPELINE_GIT_REPO)"}}' || true && \
-	[ -n "$(PIPELINE_GIT_BRANCH)" ] && oc patch secret code-understanding-env -n $$KFP_NAMESPACE \
-		--type=merge -p '{"stringData":{"GIT_BRANCH":"$(PIPELINE_GIT_BRANCH)"}}' || true && \
-	[ -n "$(PIPELINE_RUN_ID)" ]     && oc patch secret code-understanding-env -n $$KFP_NAMESPACE \
-		--type=merge -p '{"stringData":{"PIPELINE_RUN_ID":"$(PIPELINE_RUN_ID)"}}' || true && \
-	REPO_LIST="$$GIT_REPO_LIST" && \
-	if [ -n "$$PIPELINE_GIT_REPO_LIST" ] && [ -f "$$PIPELINE_GIT_REPO_LIST" ]; then \
-		echo "==> PIPELINE_GIT_REPO_LIST is set, using instead of GIT_REPO_LIST"; \
-		REPO_LIST="$$PIPELINE_GIT_REPO_LIST"; \
-	fi && \
-	if [ -n "$$REPO_LIST" ] && [ -f "$$REPO_LIST" ]; then \
-		echo "$$REPO_LIST"; \
+	if [ -n "$(PIPELINE_GIT_REPO)" ]; then oc patch secret code-understanding-env -n $$KFP_NAMESPACE \
+		--type=merge -p '{"stringData":{"GIT_REPO":"$(PIPELINE_GIT_REPO)"}}' || true; fi && \
+	if [ -n "$(PIPELINE_GIT_BRANCH)" ]; then oc patch secret code-understanding-env -n $$KFP_NAMESPACE \
+		--type=merge -p '{"stringData":{"GIT_BRANCH":"$(PIPELINE_GIT_BRANCH)"}}' || true; fi && \
+	if [ -n "$(PIPELINE_RUN_ID)" ]; then oc patch secret code-understanding-env -n $$KFP_NAMESPACE \
+		--type=merge -p '{"stringData":{"PIPELINE_RUN_ID":"$(PIPELINE_RUN_ID)"}}' || true; fi && \
+	if [ -n "$$REPO_LIST" ]; then \
+		echo "==> Loading GIT_REPO_LIST_CONTENTS from $$REPO_LIST..." && \
 		oc set data secret/code-understanding-env -n $$KFP_NAMESPACE \
 			--from-file=GIT_REPO_LIST_CONTENTS="$$REPO_LIST"; \
-		echo "$$REPO_LIST"; \
-	fi || true && \
+	fi && \
 	echo "==> Submitting run-pipelines-$$JOB_ID job..." && \
 	helm template agent-mesh-for-sw resources/helm \
 		--set namespace="$$KFP_NAMESPACE" \

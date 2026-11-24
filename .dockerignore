@@ -14,6 +14,7 @@ venv
 **/*.egg-info
 .env
 .env.*
+.augurconfig/
 compiled_pipelines
 **/compiled_pipelines
 console-plugin/node_modules
