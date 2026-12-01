@@ -145,6 +145,25 @@ def inject_secret_as_env(secret_name: str):
                     task.set_env_variable("REQUESTS_CA_BUNDLE", ca_path)
                 except Exception as e:
                     logging.error(f"KFP use_as_configmap failed: {e}")
+
+                try:
+                    from kfp import dsl
+
+                    run_id_placeholder = getattr(dsl, "PIPELINE_JOB_ID_PLACEHOLDER", "{{$.pipeline_job_uuid}}")
+                    run_name_placeholder = getattr(dsl, "PIPELINE_JOB_NAME_PLACEHOLDER", "{{$.pipeline_job_name}}")
+                    task_name_placeholder = getattr(dsl, "PIPELINE_TASK_NAME_PLACEHOLDER", "{{$.pipeline_task_name}}")
+                    run_id_val = run_id_placeholder if isinstance(run_id_placeholder, str) else "{{$.pipeline_job_uuid}}"
+                    run_name_val = run_name_placeholder if isinstance(run_name_placeholder, str) else "{{$.pipeline_job_name}}"
+                    task_name_val = task_name_placeholder if isinstance(task_name_placeholder, str) else "{{$.pipeline_task_name}}"
+                    task.set_env_variable("KFP_RUN_ID", run_id_val)
+                    task.set_env_variable("KFP_RUN_NAME", run_name_val)
+                    task.set_env_variable("KFP_TASK_NAME", task_name_val)
+                    task.set_env_variable(
+                        "OTEL_RESOURCE_ATTRIBUTES",
+                        f"kfp.run_id={run_id_val},kfp.run_name={run_name_val},kfp.task_name={task_name_val}",
+                    )
+                except Exception as e:
+                    logging.error(f"KFP set run metadata env vars failed: {e}")
             except ImportError:
                 pass
             return task
@@ -152,6 +171,43 @@ def inject_secret_as_env(secret_name: str):
         return wrapper
 
     return decorator
+
+
+##############################################################################
+# Pipeline run ID helpers
+##############################################################################
+
+def get_kfp_run_id() -> str | None:
+    """Return the KFP run ID for the current pod.
+
+    Checks ``KFP_RUN_ID`` first (injected by ``inject_secret_as_env`` via KFP
+    placeholder ``{{$.pipeline_job_uuid}}``), then falls back to reading the
+    ``pipeline/runid`` label on the current pod via the Kubernetes API.
+    """
+    kfp_run_id_env = os.environ.get("KFP_RUN_ID", "").strip()
+    if kfp_run_id_env and not kfp_run_id_env.startswith("{{"):
+        return kfp_run_id_env
+
+    try:
+        from kubernetes import client as k8s_client, config as k8s_config
+
+        k8s_config.load_incluster_config()
+
+        pod_name = (os.environ.get("KFP_POD_NAME") or os.environ.get("HOSTNAME", "")).strip()
+        ns = (
+            os.environ.get("KFP_NAMESPACE")
+            or os.environ.get("MLFLOW_NAMESPACE")
+            or os.environ.get("MLFLOW_WORKSPACE", "")
+        ).strip()
+
+        if pod_name and ns:
+            pod = k8s_client.CoreV1Api().read_namespaced_pod(pod_name, ns)
+            kfp_run_id = (pod.metadata.labels or {}).get("pipeline/runid", "").strip()
+            return kfp_run_id or None
+    except Exception:
+        pass
+
+    return None
 
 
 ##############################################################################
