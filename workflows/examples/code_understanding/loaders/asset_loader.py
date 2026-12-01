@@ -191,6 +191,10 @@ class AssetLoader(ABC):
         """Soft-deletes backing-store runs/records for a single repository."""
         return 0
 
+    def purge_run_records(self, run_id: str) -> int:
+        """Soft-deletes records with exact ownership by a single pipeline run."""
+        return 0
+
     @abstractmethod
     def num_prompts(self, prompt_prefix: str) -> int:
         """Returns the number of prompts with the given prefix.
