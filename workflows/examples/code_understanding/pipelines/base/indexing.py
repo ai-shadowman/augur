@@ -476,6 +476,7 @@ class IndexingPipeline:
         graphrag_source_path: str = None,
         pipeline_run_id: str = "",
         project_slug: str = "",
+        git_repos: list | None = None,
     ):
         """Runs GraphRAG indexing and evaluation across the combined multi-repo codebase."""
         if pipeline_run_id:
@@ -486,7 +487,7 @@ class IndexingPipeline:
         from utils.loader_utils import download_code_metadata_directories
         from utils.pipeline_utils import generate_multi_repo_slug
 
-        git_repos = DefaultAssetLoader().load_run_repos()
+        git_repos = git_repos if git_repos is not None else DefaultAssetLoader().load_run_repos()
         resolved_slug = generate_multi_repo_slug(git_repos, project_slug=project_slug)
 
         if graphrag_source_path is None:

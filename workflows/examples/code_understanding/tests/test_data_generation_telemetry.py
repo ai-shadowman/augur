@@ -772,12 +772,12 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         }
         exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), self.pipeline)
 
-        def index_overview(pipeline, parent_target_path, project_slug=""):
+        def index_overview(pipeline, parent_target_path, project_slug="", git_repos=None):
             return pipeline.run(str(self.target), str(self.graph),
                                 git_repo=self.focal_repo, git_branch="main", multi_repo=True,
                                 project_slug=project_slug)
 
-        def analyze_overview(pipeline, project_slug=""):
+        def analyze_overview(pipeline, project_slug="", git_repos=None):
             return pipeline.run(str(self.graph), git_repo=self.focal_repo, multi_repo=True,
                                 project_slug=project_slug)
 

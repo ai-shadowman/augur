@@ -208,7 +208,7 @@ def download_code_metadata_directories(
 
     for git_data in git_repos:
         git_repo = git_data["git_repo"]
-        git_branch = git_data["git_branch"]
+        git_branch = git_data.get("git_branch") or "main"
         repo_slug = generate_slug_from_repo(git_repo, git_branch)
         repo_target_path = os.path.join(parent_target_path, repo_slug)
 

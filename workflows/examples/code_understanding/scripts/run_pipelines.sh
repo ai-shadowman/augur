@@ -106,6 +106,18 @@ repos_json = os.environ.get("KFP_TRIGGER_REPOS_JSON", "")
 workspace = os.environ.get("KFP_TRIGGER_WORKSPACE") or None
 if repos_json:
     parsed_repos = json.loads(repos_json)
+    if os.environ.get("KFP_TRIGGER_PIPELINE") == "single_repo_with_context":
+        import sys
+        from utils.repo_catalog import require_focal_in_list
+        try:
+            require_focal_in_list(
+                params.get("git_repo", ""),
+                params.get("git_branch") or "main",
+                parsed_repos,
+            )
+        except ValueError as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            raise SystemExit(1)
     has_creds = any(isinstance(r, dict) and str(r.get("git_token") or "").strip() for r in parsed_repos)
     try:
         log_repos(parsed_repos, workspace=workspace)
@@ -113,7 +125,7 @@ if repos_json:
         if has_creds:
             raise
         logging.warning("log_repos failed; continuing with pipeline submission.", exc_info=True)
-    if os.environ.get("KFP_TRIGGER_PIPELINE") == "multi_repo":
+    if os.environ.get("KFP_TRIGGER_PIPELINE") in ("multi_repo", "single_repo_with_context"):
         params["runnable_repos"] = json.dumps([
             {"git_repo": r["git_repo"], "git_branch": r.get("git_branch") or "main"}
             for r in parsed_repos
@@ -182,9 +194,13 @@ elif [[ "$MODE" == "single_repo_with_context" ]]; then
         echo "Error: GIT_REPO must be set and non-empty for --single-repo-with-context." >&2
         exit 1
     fi
+    if [[ -z "${GIT_REPO_LIST_CONTENTS:-}" ]]; then
+        echo "Error: GIT_REPO_LIST_CONTENTS must be set and non-empty for --single-repo-with-context." >&2
+        exit 1
+    fi
     trigger_pipeline "single_repo_with_context" "single_repo_with_context_${TIMESTAMP}" \
         "{\"git_repo\": \"$GIT_REPO\", \"git_branch\": \"$GIT_BRANCH\", \"parent_source_path\": \"$SOURCE_PATH\", \"parent_target_path\": \"$TARGET_PATH\", \"project_slug\": \"$PROJECT_SLUG\", \"project_workspace\": \"$PROJECT_WORKSPACE\"}" \
-        "${GIT_REPO_LIST_CONTENTS:-}"
+        "${GIT_REPO_LIST_CONTENTS}"
 else
     trigger_pipeline "multi_repo" "multi_repo_${TIMESTAMP}" \
         "{\"parent_source_path\": \"$SOURCE_PATH\", \"parent_target_path\": \"$TARGET_PATH\", \"pipeline_run_id\": \"$PIPELINE_RUN_ID\", \"project_slug\": \"$PROJECT_SLUG\", \"project_workspace\": \"$PROJECT_WORKSPACE\"}" \

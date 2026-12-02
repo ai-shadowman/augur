@@ -320,14 +320,23 @@ class AnalysisPipeline:
 
         return report
 
-    def run_multi_repo(self, pipeline_run_id: str = "", project_slug: str = ""):
+    def run_multi_repo(
+        self,
+        pipeline_run_id: str = "",
+        project_slug: str = "",
+        git_repos: list | None = None,
+    ):
         """Runs migration report generation across the combined multi-repo GraphRAG index."""
         import os
         from loaders.default_asset_loader import DefaultAssetLoader
         from utils.loader_utils import download_result_directory
         from utils.pipeline_utils import generate_multi_repo_slug
 
-        git_repos = DefaultAssetLoader().load_run_repos(run_id=pipeline_run_id or None)
+        git_repos = (
+            git_repos
+            if git_repos is not None
+            else DefaultAssetLoader().load_run_repos(run_id=pipeline_run_id or None)
+        )
         resolved_slug = (
             generate_multi_repo_slug(git_repos, project_slug=project_slug)
             if (git_repos or project_slug)

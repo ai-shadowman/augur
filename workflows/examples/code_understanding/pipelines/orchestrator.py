@@ -142,16 +142,19 @@ def multi_repo_pipeline(
         if project_workspace:
             os.environ["PROJECT_WORKSPACE"] = project_workspace
 
+        git_repos = None
         if not pipeline_run_id:
             git_repos = DataGenerationPipeline.get_repo_list(runnable_repos)
             DataGenerationPipeline().run_multi_repo(git_repos)
             IndexingPipeline().run_multi_repo(
                 parent_target_path=parent_target_path,
                 project_slug=project_slug,
+                git_repos=git_repos,
             )
         AnalysisPipeline().run_multi_repo(
             pipeline_run_id=pipeline_run_id,
             project_slug=project_slug,
+            git_repos=git_repos,
         )
 
 
@@ -161,14 +164,21 @@ def single_repo_with_context_pipeline(
     git_branch: str = os.getenv("GIT_BRANCH", "main"),
     parent_source_path: str = os.getenv("PARENT_SOURCE_PATH", "source"),
     parent_target_path: str = os.getenv("PARENT_TARGET_PATH", "target"),
+    runnable_repos: str = "[]",
     project_slug: str = "",
     project_workspace: str = "",
 ):
     if uses_kfp():
         check = validate_focal_repo_op(
-            git_repo=git_repo, git_branch=git_branch, project_workspace=project_workspace,
+            git_repo=git_repo,
+            git_branch=git_branch,
+            runnable_repos=runnable_repos,
+            project_workspace=project_workspace,
         )
-        dg = DataGenerationPipeline.run_multi_repo(project_workspace=project_workspace).after(check)
+        dg = DataGenerationPipeline.run_multi_repo(
+            runnable_repos=runnable_repos,
+            project_workspace=project_workspace,
+        ).after(check)
         idx = IndexingPipeline.run_multi_repo(
             parent_target_path=parent_target_path,
             project_slug=project_slug,
@@ -183,6 +193,7 @@ def single_repo_with_context_pipeline(
             git_repo=git_repo,
             git_branch=git_branch,
             parent_target_path=parent_target_path,
+            runnable_repos=runnable_repos,
             project_workspace=project_workspace,
         ).after(dg)
         fidx = IndexingPipeline.run(
@@ -209,13 +220,26 @@ def single_repo_with_context_pipeline(
         from utils.code_metrics_tracker import CodeMetricsTracker
         from utils.repo_catalog import prepare_focal_codebase, require_focal_in_list
 
+        parsed_runnable = json.loads(runnable_repos or "[]") if runnable_repos else []
         env_repos = os.getenv("GIT_REPO_LIST_CONTENTS")
-        git_repos = json.loads(env_repos) if env_repos else (DefaultAssetLoader().download("repos/repo_list.json") or [])
+        raw_repos = parsed_runnable or (json.loads(env_repos) if env_repos else (DefaultAssetLoader().download("repos/repo_list.json") or []))
+        git_repos = [
+            {**r, "git_branch": r.get("git_branch") or "main"}
+            for r in raw_repos
+            if isinstance(r, dict) and r.get("git_repo")
+        ]
         focal_slug = require_focal_in_list(git_repo, git_branch, git_repos)
 
         DataGenerationPipeline().run_multi_repo(git_repos)
-        IndexingPipeline().run_multi_repo(parent_target_path=parent_target_path, project_slug=project_slug)
-        AnalysisPipeline().run_multi_repo(project_slug=project_slug)
+        IndexingPipeline().run_multi_repo(
+            parent_target_path=parent_target_path,
+            project_slug=project_slug,
+            git_repos=git_repos,
+        )
+        AnalysisPipeline().run_multi_repo(
+            project_slug=project_slug,
+            git_repos=git_repos,
+        )
 
         # A sibling of parent_target_path, never inside it, so a later overview index cannot pick it up.
         annotated_path = f"{os.path.normpath(parent_target_path)}-single-repo-with-context/{focal_slug}"
