@@ -876,18 +876,8 @@ class MlFlowAssetLoader(AssetLoader):
             self.register_enrichments(enrichment_files={"repos/repo_list.json": remaining})
             return remaining
 
-    def purge_repo_records(
-        self,
-        git_repo: str,
-        git_branch: str = "main",
-        kfp_run_ids: list[str] | None = None,
-    ) -> int:
-        """Soft-deletes single-repo MLflow runs and traces for ``(git_repo, git_branch)``."""
+    def _resolve_purge_experiments(self, client) -> tuple[list[str], str | None]:
         from utils.pipeline_utils import resolve_mlflow_prefix
-
-        git_slug = _repo_slug(git_repo, git_branch)
-        if not git_slug:
-            return 0
 
         prefix = resolve_mlflow_prefix(namespace=self.namespace, workspace=self.workspace)
         eval_exp = f"{prefix}/code-refactoring/evaluations"
@@ -905,6 +895,86 @@ class MlFlowAssetLoader(AssetLoader):
                 ]
             )
         )
+        active_exp_ids: list[str] = []
+        telemetry_exp_id: str | None = None
+        for exp_name in exp_names:
+            exp = client.get_experiment_by_name(exp_name)
+            if not exp or getattr(exp, "lifecycle_stage", None) != "active":
+                continue
+            exp_id = str(exp.experiment_id)
+            active_exp_ids.append(exp_id)
+            if exp_name == telemetry_exp:
+                telemetry_exp_id = exp_id
+        return active_exp_ids, telemetry_exp_id
+
+    @staticmethod
+    def _delete_traces_for_kfp_runs(
+        client,
+        telemetry_exp_id: str | None,
+        clean_run_ids: list[str],
+    ) -> None:
+        if not (
+            telemetry_exp_id
+            and clean_run_ids
+            and hasattr(client, "search_traces")
+            and hasattr(client, "delete_traces")
+        ):
+            return
+        for rid in clean_run_ids:
+            safe_rid = escape_mlflow_filter_value(rid)
+            try:
+                trace_ids: list[str] = []
+                page_token: str | None = None
+                seen_tokens: set[str] = set()
+                while True:
+                    trace_kwargs: dict[str, object] = {
+                        "locations": [telemetry_exp_id],
+                        "filter_string": f"tags.`kfp.run_id` = '{safe_rid}'",
+                        "include_spans": False,
+                    }
+                    if page_token:
+                        trace_kwargs["page_token"] = page_token
+                    traces = client.search_traces(**trace_kwargs)
+                    trace_ids.extend(
+                        tid
+                        for t in (traces or [])
+                        if isinstance(
+                            (
+                                tid := getattr(getattr(t, "info", None), "trace_id", None)
+                                or getattr(getattr(t, "info", None), "request_id", None)
+                            ),
+                            str,
+                        )
+                        and tid
+                    )
+                    next_token = getattr(traces, "token", None)
+                    if not isinstance(next_token, str) or not next_token or next_token in seen_tokens:
+                        break
+                    seen_tokens.add(next_token)
+                    page_token = next_token
+                for i in range(0, len(trace_ids), 100):
+                    client.delete_traces(
+                        experiment_id=telemetry_exp_id,
+                        trace_ids=trace_ids[i : i + 100],
+                    )
+            except Exception:
+                logging.debug(
+                    "Skipping trace cleanup in experiment %s for run %s",
+                    telemetry_exp_id,
+                    rid,
+                    exc_info=True,
+                )
+
+    def purge_repo_records(
+        self,
+        git_repo: str,
+        git_branch: str = "main",
+        kfp_run_ids: list[str] | None = None,
+    ) -> int:
+        """Soft-deletes single-repo MLflow runs and traces for ``(git_repo, git_branch)``."""
+        git_slug = _repo_slug(git_repo, git_branch)
+        if not git_slug:
+            return 0
 
         safe_slug = escape_mlflow_filter_value(git_slug)
         filters = [f"tags.\"git_slug\" = '{safe_slug}'"]
@@ -917,17 +987,7 @@ class MlFlowAssetLoader(AssetLoader):
             filters.append(f"tags.\"kfp_run_id\" = '{safe_rid}'")
 
         client = MlflowClient()
-        active_exp_ids: list[str] = []
-        telemetry_exp_id: str | None = None
-        for exp_name in exp_names:
-            exp = client.get_experiment_by_name(exp_name)
-            if not exp or getattr(exp, "lifecycle_stage", None) != "active":
-                continue
-            exp_id = str(exp.experiment_id)
-            active_exp_ids.append(exp_id)
-            if exp_name == telemetry_exp:
-                telemetry_exp_id = exp_id
-
+        active_exp_ids, telemetry_exp_id = self._resolve_purge_experiments(client)
         if not active_exp_ids:
             return 0
 
@@ -951,57 +1011,44 @@ class MlFlowAssetLoader(AssetLoader):
             client.delete_run(run_id)
             deleted_count += 1
 
-        if (
-            telemetry_exp_id
-            and clean_run_ids
-            and hasattr(client, "search_traces")
-            and hasattr(client, "delete_traces")
-        ):
-            for rid in clean_run_ids:
-                safe_rid = escape_mlflow_filter_value(rid)
-                try:
-                    trace_ids: list[str] = []
-                    page_token: str | None = None
-                    seen_tokens: set[str] = set()
-                    while True:
-                        trace_kwargs: dict[str, object] = {
-                            "locations": [telemetry_exp_id],
-                            "filter_string": f"tags.`kfp.run_id` = '{safe_rid}'",
-                            "include_spans": False,
-                        }
-                        if page_token:
-                            trace_kwargs["page_token"] = page_token
-                        traces = client.search_traces(**trace_kwargs)
-                        trace_ids.extend(
-                            tid
-                            for t in (traces or [])
-                            if isinstance(
-                                (
-                                    tid := getattr(getattr(t, "info", None), "trace_id", None)
-                                    or getattr(getattr(t, "info", None), "request_id", None)
-                                ),
-                                str,
-                            )
-                            and tid
-                        )
-                        next_token = getattr(traces, "token", None)
-                        if not isinstance(next_token, str) or not next_token or next_token in seen_tokens:
-                            break
-                        seen_tokens.add(next_token)
-                        page_token = next_token
-                    for i in range(0, len(trace_ids), 100):
-                        client.delete_traces(
-                            experiment_id=telemetry_exp_id,
-                            trace_ids=trace_ids[i : i + 100],
-                        )
-                except Exception:
-                    logging.debug(
-                        "Skipping trace cleanup in experiment %s for run %s",
-                        telemetry_exp_id,
-                        rid,
-                        exc_info=True,
-                    )
+        self._delete_traces_for_kfp_runs(client, telemetry_exp_id, clean_run_ids)
+        return deleted_count
 
+    def purge_run_records(self, run_id: str) -> int:
+        """Soft-deletes only MLflow runs and traces with exact pipeline-run ownership."""
+        clean_id = (run_id or "").strip()
+        if not clean_id:
+            return 0
+
+        client = MlflowClient()
+        active_exp_ids, telemetry_exp_id = self._resolve_purge_experiments(client)
+        if not active_exp_ids:
+            return 0
+
+        safe_id = escape_mlflow_filter_value(clean_id)
+        filters = [
+            f"tags.\"pipeline_run_id\" = '{safe_id}'",
+            f"tags.\"kfp_run_id\" = '{safe_id}'",
+        ]
+        matched_runs: dict[str, object] = {}
+        for flt in filters:
+            for run in _search_all_runs(client, active_exp_ids, flt):
+                rid = getattr(getattr(run, "info", None), "run_id", None)
+                if isinstance(rid, str) and rid:
+                    matched_runs[rid] = run
+
+        deleted_count = 0
+        for mlf_run_id, run in matched_runs.items():
+            tags = _run_tags(run)
+            if tags.get("category") == "enrichments" and not str(tags.get("git_slug") or "").strip():
+                continue
+            p_rid = str(tags.get("pipeline_run_id") or "").strip()
+            k_rid = str(tags.get("kfp_run_id") or "").strip()
+            if p_rid == clean_id or k_rid == clean_id:
+                client.delete_run(mlf_run_id)
+                deleted_count += 1
+
+        self._delete_traces_for_kfp_runs(client, telemetry_exp_id, [clean_id])
         return deleted_count
 
     def num_prompts(self, prompt_prefix: str) -> int:

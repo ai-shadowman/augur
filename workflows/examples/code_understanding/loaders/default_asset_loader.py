@@ -124,5 +124,8 @@ class DefaultAssetLoader(AssetLoader):
     ) -> int:
         return self._loader.purge_repo_records(git_repo, git_branch, kfp_run_ids=kfp_run_ids)
 
+    def purge_run_records(self, run_id: str) -> int:
+        return self._loader.purge_run_records(run_id)
+
     def num_prompts(self, *args, **kwargs):
         return self._loader.num_prompts(*args, **kwargs)
