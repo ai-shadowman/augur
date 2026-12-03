@@ -384,6 +384,9 @@ async function api(path, opts = {}) {
 function shortName(url) { return url.replace(/\/$/, "").split("/").pop(); }
 function repoKey(r) { return `${r.git_repo}|${r.git_branch}`; }
 function selectedRepos() { return state.repos.filter((r) => state.selected.has(repoKey(r))); }
+const MAX_GIT_SLUG_LEN = 200;
+const MAX_REPO_PREFIX_LEN = 150;
+
 function fnv1a32Hex(str) {
   // Matches utils/pipeline_utils.py _fnv1a_32_hex so UI index matching aligns with MLflow git_slug tags.
   let encoded;
@@ -392,7 +395,7 @@ function fnv1a32Hex(str) {
   } catch {
     encoded = encodeURIComponent(String(str).replace(/[\uD800-\uDFFF]/g, "\uFFFD"));
   }
-  let h = 0x811c9dc5;
+  let hashVal = 0x811c9dc5;
   for (let i = 0; i < encoded.length; i += 1) {
     let byte;
     if (encoded.charCodeAt(i) === 37) {
@@ -401,53 +404,66 @@ function fnv1a32Hex(str) {
     } else {
       byte = encoded.charCodeAt(i);
     }
-    h = Math.imul(h ^ byte, 0x01000193) >>> 0;
+    hashVal = Math.imul(hashVal ^ byte, 0x01000193) >>> 0;
   }
-  return h.toString(16).padStart(8, "0");
+  return hashVal.toString(16).padStart(8, "0");
 }
-function formatBranchSlug(branch, maxLen = 200) {
-  const raw = branch == null ? "" : String(branch);
-  if (
-    raw.length > 0
-    && raw.length <= maxLen
-    && /^[A-Za-z0-9._-]+$/.test(raw)
-    && !raw.includes("..")
-    && !raw.startsWith(".")
-    && !raw.endsWith(".")
-  ) {
-    return raw;
-  }
+
+function isCleanBranchSegment(branch, maxLen) {
+  return (
+    branch.length > 0
+    && branch.length <= maxLen
+    && /^[A-Za-z0-9._-]+$/.test(branch)
+    && !branch.includes("..")
+    && !branch.startsWith(".")
+    && !branch.endsWith(".")
+  );
+}
+
+function formatBranchSlug(branch, maxLen = MAX_GIT_SLUG_LEN, defaultBranch = "master") {
+  const raw = (branch == null ? "" : String(branch)).trim() || defaultBranch;
+  if (isCleanBranchSegment(raw, maxLen)) return raw;
+
   const digest = fnv1a32Hex(raw);
   if (maxLen <= digest.length) return digest.slice(0, Math.max(1, maxLen));
+
   const stemBudget = Math.max(0, maxLen - digest.length - 1);
-  const safe = raw
-    .replace(/[^A-Za-z0-9._-]/g, "-")
-    .replace(/\.{2,}/g, ".")
-    .replace(/^\.+|\.+$/g, "")
-    .slice(0, stemBudget)
-    .replace(/\.+$/g, "");
-  return safe ? `${safe}-${digest}` : digest;
+  const safeChars = raw.replace(/[^A-Za-z0-9._-]/g, "-");
+  const collapsedDots = safeChars.replace(/\.{2,}/g, ".").replace(/^\.+|\.+$/g, "");
+  const stem = collapsedDots.slice(0, stemBudget).replace(/\.+$/g, "");
+  return stem ? `${stem}-${digest}` : digest;
 }
+
+function formatRepoPrefix(rawPrefix) {
+  if (rawPrefix.length <= MAX_REPO_PREFIX_LEN) return rawPrefix;
+  const trimmed = rawPrefix.slice(0, 140).replace(/\.+$/g, "");
+  return `${trimmed}-${fnv1a32Hex(rawPrefix)}-`;
+}
+
 function gitSlug(url, branch = "master") {
   const trimmed = String(url || "").trim();
+  if (!trimmed) return "";
+
   let rawPath = trimmed;
   try {
     rawPath = new URL(trimmed).pathname;
   } catch {
     rawPath = trimmed;
   }
-  const path = rawPath.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
-  const parts = path.split("/");
-  if (parts.length < 2) {
-    return `${trimmed}-${formatBranchSlug(branch)}`.slice(0, 200);
+
+  const cleanPath = rawPath.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  const parts = cleanPath.split("/");
+  if (parts.length >= 2) {
+    const owner = parts[parts.length - 2];
+    const repoName = parts[parts.length - 1];
+    const prefix = formatRepoPrefix(`${owner}-${repoName}-`);
+    return `${prefix}${formatBranchSlug(branch, MAX_GIT_SLUG_LEN - prefix.length, "master")}`;
   }
-  const name = parts[parts.length - 1];
-  const owner = parts[parts.length - 2];
-  let prefix = `${owner}-${name}-`;
-  if (prefix.length > 150) {
-    prefix = `${prefix.slice(0, 140).replace(/\.+$/g, "")}-${fnv1a32Hex(prefix)}-`;
-  }
-  return `${prefix}${formatBranchSlug(branch, 200 - prefix.length)}`;
+
+  const singleName = parts[0] || "";
+  if (!singleName) return "";
+  const prefix = formatRepoPrefix(`${singleName}-`);
+  return `${prefix}${formatBranchSlug(branch, MAX_GIT_SLUG_LEN - prefix.length, "main")}`;
 }
 function prettyRelativeDate(iso) {
   if (!iso) return "";

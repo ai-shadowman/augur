@@ -64,26 +64,9 @@ def _repo_identity(entry: dict) -> tuple[str, str]:
 
 
 def _repo_slug(git_repo: str, git_branch: str = "main") -> str:
-    branch = (git_branch or "main").strip() or "main"
-    if not (git_repo or "").strip():
-        return ""
-    try:
-        from utils.code_utils import generate_slug_from_repo
+    from utils.pipeline_utils import safe_repo_slug
 
-        return generate_slug_from_repo(git_repo, branch)
-    except Exception:
-        from urllib.parse import urlparse
-        from utils.pipeline_utils import format_branch_slug, generate_slug_from_repo as _pipeline_slug
-
-        try:
-            return _pipeline_slug(git_repo, branch)
-        except Exception:
-            path = urlparse(git_repo.strip()).path.strip("/").removesuffix(".git")
-            parts = [p for p in path.split("/") if p]
-            if not parts:
-                return ""
-            prefix = f"{parts[0]}-"
-            return f"{prefix}{format_branch_slug(branch, max_len=200 - len(prefix))}"
+    return safe_repo_slug(git_repo, git_branch)
 
 
 def _merge_repo_catalog(base: list, incoming: list) -> list[dict]:

@@ -428,8 +428,12 @@ test("gitSlug matches backend branch slugging and marks slash/torture branches a
   });
 
   assert.equal(app.gitSlug("https://github.com/celery/celery.git", "main"), "celery-celery-main");
+  assert.equal(app.gitSlug("https://github.com/celery/celery.git", " main "), "celery-celery-main");
+  assert.equal(app.gitSlug("https://github.com/celery/celery.git", ""), "celery-celery-master");
   assert.equal(app.gitSlug("git@github.com:celery/celery.git", "main"), "git@github.com:celery-celery-main");
   assert.equal(app.gitSlug(gitlabUrl, slashBranch), expectedSlashSlug);
+  assert.equal(app.gitSlug(gitlabUrl, `  ${slashBranch}  `), expectedSlashSlug);
+  assert.equal(app.gitSlug("https://git.company.com/FDP.git", slashBranch), "FDP-rj-bl15.1-redhat-16b49c10");
   assert.equal(app.gitSlug(monorepoUrl, tortureBranch), expectedTortureSlug);
   assert.equal(app.gitSlug(`${monorepoUrl}.git/`, tortureBranch), expectedTortureSlug);
   assert.equal(app.gitSlug(monorepoUrl, "feature/ümlaut"), "kfrankli-northpolesouthern-monorepo-feature--mlaut-d6f456f2");

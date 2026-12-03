@@ -4,8 +4,6 @@ from pygments.lexers import guess_lexer_for_filename
 
 from pygments.util import ClassNotFound
 
-from urllib.parse import urlparse
-
 import logging
 
 import os
@@ -34,25 +32,10 @@ def _load_mappings():
     return LocalAssetLoader().download("mappings/language_mappings.json")
 
 def _extract_git_owner_and_repo(git_url: str):
-    """
-    Extracts the owner and repository name from a git URL. Assumes the URL
-    uses either https:// or git:// prefix.
+    """Extracts the (owner, repo) tuple from a git URL."""
+    from utils.pipeline_utils import extract_git_owner_and_repo
 
-    Args:
-        git_url (str): The git repository URL.
-
-    Returns:
-        tuple[str, str]: A (owner, repo) tuple.
-    """
-    path = urlparse(git_url.strip()).path.strip("/")
-
-    parts = path.removesuffix(".git").split("/")
-
-    if len(parts) < 2:
-        raise ValueError(
-            f"Could not extract owner and repo from URL: {git_url}")
-
-    return tuple(parts[-2:])
+    return extract_git_owner_and_repo(git_url)
 
 _MAPPINGS = _load_mappings()
 
@@ -189,21 +172,8 @@ def get_detected_languages_for_repo(code_dir: str, ignore_policy=None):
 
     return list(languages)
 
-def generate_slug_from_repo(repo_url: str, repo_branch: str = "master"):
-    """
-    Generate a slug from a given repository name and branch.
+def generate_slug_from_repo(repo_url: str, repo_branch: str | None = "master"):
+    """Generates a single-segment slug from a repository URL and branch name."""
+    from utils.pipeline_utils import generate_slug_from_repo as _generate_slug_from_repo
 
-    Args:
-        repo_url (str): The name of the repository to be converted into a
-        slug.
-        repo_branch (str): The branch of the repository.
-
-    Returns: A slug generated from the repository URL and branch name.
-    """
-    from utils.pipeline_utils import _fnv1a_32_hex, format_branch_slug
-
-    owner, repo_name = _extract_git_owner_and_repo(repo_url)
-    prefix = f"{owner}-{repo_name}-"
-    if len(prefix) > 150:
-        prefix = f"{prefix[:140].rstrip('.')}-{_fnv1a_32_hex(prefix)}-"
-    return f"{prefix}{format_branch_slug(repo_branch, max_len=200 - len(prefix))}"
+    return _generate_slug_from_repo(repo_url, repo_branch)
