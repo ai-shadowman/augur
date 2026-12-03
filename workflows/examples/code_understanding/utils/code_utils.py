@@ -14,8 +14,6 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from loaders.default_asset_loader import DefaultAssetLoader
-
 logging.basicConfig(level=os.environ.get('LOGLEVEL', 'INFO').upper())
 
 CODE_METADATA_DIR = ".code_metadata"
@@ -24,6 +22,8 @@ CODE_METADATA_DIR = ".code_metadata"
 def _load_mappings():
     """Loads language mappings from the language_mappings.json file."""
     try:
+        from loaders.default_asset_loader import DefaultAssetLoader
+
         mappings = DefaultAssetLoader().download("mappings/language_mappings.json")
         if mappings:
             return mappings
@@ -200,6 +200,10 @@ def generate_slug_from_repo(repo_url: str, repo_branch: str = "master"):
 
     Returns: A slug generated from the repository URL and branch name.
     """
-    owner, repo_name = _extract_git_owner_and_repo(repo_url)
+    from utils.pipeline_utils import _fnv1a_32_hex, format_branch_slug
 
-    return f"{owner}-{repo_name}-{repo_branch}"[:255]
+    owner, repo_name = _extract_git_owner_and_repo(repo_url)
+    prefix = f"{owner}-{repo_name}-"
+    if len(prefix) > 150:
+        prefix = f"{prefix[:140].rstrip('.')}-{_fnv1a_32_hex(prefix)}-"
+    return f"{prefix}{format_branch_slug(repo_branch, max_len=200 - len(prefix))}"

@@ -46,8 +46,15 @@ def _slug_for(repo_url: str, branch: str) -> str:
 
         return generate_slug_from_repo(repo_url, branch)
     except Exception:
-        name = repo_url.rstrip("/").split("/")[-1].removesuffix(".git")
-        return f"{name}-{branch}".lower()
+        try:
+            from utils.pipeline_utils import generate_slug_from_repo as _pipeline_slug
+
+            return _pipeline_slug(repo_url, branch)
+        except Exception:
+            from utils.pipeline_utils import format_branch_slug
+
+            name = repo_url.rstrip("/").split("/")[-1].removesuffix(".git")
+            return f"{name}-{format_branch_slug(branch)}".lower()[:200]
 
 
 def _query_mlflow_indexed_runs(

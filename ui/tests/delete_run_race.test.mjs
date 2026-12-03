@@ -115,7 +115,7 @@ async function createApp(overrides = {}) {
   await flush(); await flush();
 
   const api = vm.runInContext(
-    "({ state, setThinking, deleteRun, deleteRepo, openDeleteRunModal, pollQuery, pollV2, refreshActiveRuns, load, sendQuestion, renderRunPage, repoKey })",
+    "({ state, setThinking, deleteRun, deleteRepo, openDeleteRunModal, pollQuery, pollV2, refreshActiveRuns, load, sendQuestion, renderRunPage, repoKey, gitSlug })",
     ctx,
   );
   return {
@@ -397,4 +397,52 @@ test("deleteRepo handles concurrent pollQuery completion and failure rollback cl
   assert.deepEqual(app.repoUrls(), [repoB.git_repo]);
   assert.equal(app.state.selected.has(app.repoKey(repoB)), true);
   assert.match(app.$("banner").textContent, /Repo delete failed/);
+});
+
+test("gitSlug matches backend branch slugging and marks slash/torture branches as indexed", async () => {
+  const monorepoUrl = "https://github.com/kfrankli/northpolesouthern-monorepo";
+  const tortureBranch = "a.-/-.-/b.lock.not/-.--./z-";
+  const expectedTortureSlug = "kfrankli-northpolesouthern-monorepo-a.---.--b.lock.not--.--.-z--fe639635";
+  const gitlabUrl = "https://gitlab-workbench.example/xxxxxx/fdp";
+  const slashBranch = "rj/bl15.1/redhat";
+  const expectedSlashSlug = "xxxxxx-fdp-rj-bl15.1-redhat-16b49c10";
+
+  const app = await createApp({
+    custom(url) {
+      if (url === "api/indexes") {
+        return {
+          body: {
+            repos: [
+              { git_repo: monorepoUrl, git_branch: tortureBranch },
+              { git_repo: gitlabUrl, git_branch: slashBranch },
+            ],
+            indexes: [
+              { git_slug: expectedTortureSlug, indexed: true, multi_repo: false },
+              { git_slug: expectedSlashSlug, indexed: true, multi_repo: false },
+            ],
+            queryable: [],
+          },
+        };
+      }
+    },
+  });
+
+  assert.equal(app.gitSlug("https://github.com/celery/celery.git", "main"), "celery-celery-main");
+  assert.equal(app.gitSlug("git@github.com:celery/celery.git", "main"), "git@github.com:celery-celery-main");
+  assert.equal(app.gitSlug(gitlabUrl, slashBranch), expectedSlashSlug);
+  assert.equal(app.gitSlug(monorepoUrl, tortureBranch), expectedTortureSlug);
+  assert.equal(app.gitSlug(`${monorepoUrl}.git/`, tortureBranch), expectedTortureSlug);
+  assert.equal(app.gitSlug(monorepoUrl, "feature/ümlaut"), "kfrankli-northpolesouthern-monorepo-feature--mlaut-d6f456f2");
+
+  const variants = [
+    "a.-/-.-/b.lock.not/-.--./z-",
+    "a.-/-.-/b.lock.not/-.--./z",
+    "a.--/-./b.lock.not/-.--./z-",
+    "a.---.--b.lock.not--.--.-z-",
+  ].map((b) => app.gitSlug(monorepoUrl, b));
+  assert.equal(new Set(variants).size, 4);
+
+  const rendered = app.$("repo-list").innerHTML;
+  const indexedChipCount = (rendered.match(/cu-chip indexed/g) || []).length;
+  assert.equal(indexedChipCount, 2, "both torture-branch and slash-branch repos should render as indexed");
 });

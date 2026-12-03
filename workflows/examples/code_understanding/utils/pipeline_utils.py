@@ -1,5 +1,6 @@
 import os
 import re
+from urllib.parse import urlparse
 
 
 def uses_jupyter_runtime():
@@ -113,10 +114,56 @@ def patch_mlflow_session_forwarded_token() -> None:
     _MLFLOW_SESSION_PATCHED = True
 
 
+def _fnv1a_32_hex(text: str) -> str:
+    # Matches ui/static/app.js fnv1a32Hex so frontend and backend derive identical slugs.
+    h = 0x811C9DC5
+    for byte in text.encode("utf-8"):
+        h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return f"{h:08x}"
+
+
+def format_branch_slug(branch: str | None, max_len: int = 200) -> str:
+    """Formats a Git branch into a single-segment, collision-resistant slug component."""
+    raw = "" if branch is None else str(branch)
+    if (
+        raw
+        and len(raw) <= max_len
+        and re.fullmatch(r"[A-Za-z0-9._-]+", raw)
+        and ".." not in raw
+        and not raw.startswith(".")
+        and not raw.endswith(".")
+    ):
+        return raw
+    digest = _fnv1a_32_hex(raw)
+    if max_len <= len(digest):
+        return digest[: max(1, max_len)]
+    stem_budget = max(0, max_len - len(digest) - 1)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", raw)
+    safe = re.sub(r"\.{2,}", ".", safe).strip(".")[:stem_budget].rstrip(".")
+    return f"{safe}-{digest}" if safe else digest
+
+
+def extract_git_owner_and_repo(git_url: str) -> tuple[str, str]:
+    path = urlparse(git_url.strip()).path.strip("/")
+    parts = path.removesuffix(".git").split("/")
+    if len(parts) < 2:
+        raise ValueError(f"Could not extract owner and repo from URL: {git_url}")
+    return (parts[-2], parts[-1])
+
+
+def generate_slug_from_repo(repo_url: str, repo_branch: str = "master") -> str:
+    owner, repo_name = extract_git_owner_and_repo(repo_url)
+    prefix = f"{owner}-{repo_name}-"
+    if len(prefix) > 150:
+        prefix = f"{prefix[:140].rstrip('.')}-{_fnv1a_32_hex(prefix)}-"
+    return f"{prefix}{format_branch_slug(repo_branch, max_len=200 - len(prefix))}"
+
+
 def sanitize_slug(value: str | None) -> str:
     """Sanitizes a project slug or workspace identifier to URL/path-safe characters."""
-    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", (value or "").strip().lower()).strip("-")
-    return cleaned[:120]
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", (value or "").strip().lower())
+    cleaned = re.sub(r"\.{2,}", ".", cleaned).strip(".-")
+    return cleaned[:120].rstrip(".-")
 
 
 def resolve_mlflow_prefix(namespace: str | None = None, workspace: str | None = None) -> str:
@@ -161,7 +208,8 @@ def generate_multi_repo_slug(repo_list: list[dict] | None = None, project_slug: 
                     item["git_repo"], item.get("git_branch", "main")
                 )
             branch = item.get("git_branch", "main")
-            parts.append(sanitize_slug(f"{short_name}-{branch}"))
+            branch_slug = format_branch_slug(branch, max_len=max(16, 118 - len(short_name)))
+            parts.append(sanitize_slug(f"{short_name}-{branch_slug}"))
     parts = sorted(filter(None, parts))
     if not parts:
         return "multi-repo"
