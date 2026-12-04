@@ -1538,6 +1538,22 @@ class TestReviewFixesAndFastAPIRoutes(unittest.TestCase):
         self.assertNotIn("- update", rbac_yaml)
         self.assertNotIn("- patch", rbac_yaml)
 
+        self.assertEqual(
+            api_repositories._serialize_repo_item(
+                api_repositories.RepoItem(
+                    git_repo="  https://github.com/org/repo  ",
+                    git_branch="  rj/bl15.1/redhat  ",
+                )
+            ),
+            {"git_repo": "https://github.com/org/repo", "git_branch": "rj/bl15.1/redhat"},
+        )
+        self.assertEqual(
+            api_repositories._serialize_repo_item(
+                api_repositories.RepoItem(git_repo="https://github.com/org/repo", git_branch="   ")
+            ),
+            {"git_repo": "https://github.com/org/repo", "git_branch": "main"},
+        )
+
         base = [
             {"git_repo": "https://github.com/kfrankli/northpolesouthern-timetable", "git_branch": "main"},
             {"git_repo": "https://github.com/dbrletic/cron-job-creator", "git_branch": "master"},

@@ -41,13 +41,9 @@ def _load_configured_repos(
 
 
 def _slug_for(repo_url: str, branch: str) -> str:
-    try:
-        from utils.code_utils import generate_slug_from_repo
+    from utils.pipeline_utils import safe_repo_slug
 
-        return generate_slug_from_repo(repo_url, branch)
-    except Exception:
-        name = repo_url.rstrip("/").split("/")[-1].removesuffix(".git")
-        return f"{name}-{branch}".lower()
+    return safe_repo_slug(repo_url, branch)
 
 
 def _query_mlflow_indexed_runs(
