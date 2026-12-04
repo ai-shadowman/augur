@@ -16,7 +16,7 @@ if BASE_DIR not in sys.path:
 # Provide mock stubs for container dependencies when running in local environments
 for pkg_name in [
     "graphrag", "graphrag.api", "graphrag.config", "graphrag.config.load_config",
-    "pandas", "yaml", "mlflow", "mlflow.tracking", "mlflow.metrics", "mlflow.metrics.genai",
+    "pandas", "yaml", "mlflow", "mlflow.version", "mlflow.tracking", "mlflow.metrics", "mlflow.metrics.genai",
     "requests", "deepeval",
     "pyvis", "pyvis.network", "networkx", "matplotlib", "matplotlib.pyplot", "litellm"
 ]:
@@ -375,6 +375,8 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
              patch('utils.code_metrics_tracker.CodeMetricsTracker.get_instance', return_value=None), \
              patch.dict(os.environ, {'GIT_REPO': ''}):
             AnalysisPipeline.run.__wrapped__(AnalysisPipeline(), "graphrag", multi_repo=True, **kwargs)
+        mock_analyzer.generate_migration_report.assert_awaited_once_with(
+            scan_mode=kwargs.get("scan_mode", ""))
         return mock_loader.log_results
 
     def test_analysis_tags_carry_scan_mode_when_given(self):

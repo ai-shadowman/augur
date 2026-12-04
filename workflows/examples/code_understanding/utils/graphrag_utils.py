@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import ssl
@@ -731,7 +732,7 @@ class DependencyAnalyzer:
         }
 
     @timed("analysis.report")
-    async def generate_migration_report(self):
+    async def generate_migration_report(self, scan_mode: str = ""):
         """Generate a high-level migration report"""
 
         from loaders.default_asset_loader import DefaultAssetLoader
@@ -817,6 +818,15 @@ class DependencyAnalyzer:
         report_start_perf = time.perf_counter()
 
         git_urls = self._extract_indexed_git_urls()
+        repository_scope_context = (
+            "\n\n--- BEGIN REPOSITORY SCOPE METADATA ---\n"
+            + json.dumps({
+                "scan_mode": scan_mode or ("multi-repo" if self.multi_repo else "single-repo"),
+                "focal_repository_slug": None if self.multi_repo else self.git_slug or None,
+                "indexed_repository_urls": sorted(git_urls),
+            })
+            + "\n--- END REPOSITORY SCOPE METADATA ---\n"
+        )
 
         git_urls_list = "\n".join("- " + url for url in sorted(git_urls))
         title = f"# Migration Report\n{git_urls_list}\n\n---\n"
@@ -874,6 +884,7 @@ class DependencyAnalyzer:
                         "\nAccount for these coverage gaps without inferring excluded content. "
                         "Do not repeat the inventory; it appears separately in the report.\n"
                     )
+                prompt += repository_scope_context
                 result = await self.query_with_llm(prompt,
                                                    bypass_index=bypass_index,
                                                    use_global=use_global)

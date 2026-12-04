@@ -981,7 +981,9 @@ class CodeMetricsTracker:
                 for path, reason in sorted(locations.items()):
                     lines.append(f"| {escape(path)} | {escape(reason)} |")
         lines.append(
-            "\nThese locations were not explored. Contents of excluded directories are not listed. "
+            "\nRepository headings identify inventory ownership, not excluded repositories. "
+            "Unexplored paths, when recorded, appear in the tables above. "
+            "Contents of excluded directories are not listed. "
             "Safe internal file symlinks remain eligible for analysis. Check whether builds depend on "
             "skipped locations; a symlink alone does not establish a build defect."
         )

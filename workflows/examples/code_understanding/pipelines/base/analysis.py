@@ -268,7 +268,7 @@ class AnalysisPipeline:
         except Exception as e:
             logging.debug(f"CodeMetricsTracker handling in analysis: {e}")
 
-        report = asyncio.run(analyzer.generate_migration_report())
+        report = asyncio.run(analyzer.generate_migration_report(scan_mode=scan_mode))
 
         # Safeguard: ensure telemetry summaries are present in the final report
         if code_tracker and "### Project Codebase & Scope Summary" not in report:

@@ -28,7 +28,7 @@ import yaml
 # These container services are not used by the prompt/report assembly under test.
 for name in [
     "graphrag", "graphrag.api", "graphrag.config", "graphrag.config.load_config",
-    "pandas", "mlflow", "mlflow.tracking", "mlflow.metrics", "mlflow.metrics.genai",
+    "pandas", "mlflow", "mlflow.version", "mlflow.tracking", "mlflow.metrics", "mlflow.metrics.genai",
     "requests", "deepeval", "pyvis", "pyvis.network", "networkx",
     "matplotlib", "matplotlib.pyplot", "litellm",
 ]:
@@ -38,11 +38,16 @@ for name in [
 sys.modules["mlflow"].active_run.return_value = None
 
 from loaders.default_asset_loader import DefaultAssetLoader
+from utils.code_metrics_tracker import CodeMetricsTracker
 from utils.duration_tracker import DurationTracker
 from utils.graphrag_utils import DependencyAnalyzer
 from utils.token_tracker import TokenCostTracker
 
 multi_repo = sys.argv[1] == "multi"
+scan_mode = "single-repo-with-context" if sys.argv[1] == "context" else ""
+indexed_urls = {"https://github.com/acme/billing"}
+if multi_repo:
+    indexed_urls.add("https://github.com/acme/web")
 evidence = [
     "GRAPH-EVIDENCE",
     "https://github.com/acme/billing: library-alpha 1.2 declared in build.xml; "
@@ -56,6 +61,21 @@ evidence = [
     "INTEGRATION-EVIDENCE: preserve billing database transaction behavior",
     "RISK-EVIDENCE: validate serialization and authentication contracts",
 ]
+if scan_mode:
+    sibling = (
+        "InventoryClient (provided by repository https://github.com/acme/web, "
+        "slug web-main; purpose: inventory client)"
+    )
+    evidence[1] += " External dependency: " + sibling
+    evidence[5] += "; component owned by " + sibling
+    tracker = CodeMetricsTracker.reset_instance(git_slug="billing-main")
+    tracker.ignored_locations = {
+        "billing-main": {
+            "git_repo": "https://github.com/acme/billing",
+            "locations": {"private/": "excluded by .augurignore"},
+        },
+        "web-main": {"git_repo": "https://github.com/acme/web", "locations": {}},
+    }
 queries = []
 
 async def offline_query(prompt, **options):
@@ -73,7 +93,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
     stack.enter_context(patch.dict(os.environ, {"ASSET_LOADER": "local"}))
     stack.enter_context(patch.object(DependencyAnalyzer, "_setup_search"))
     stack.enter_context(patch.object(DependencyAnalyzer, "_extract_indexed_git_urls",
-                                    return_value={"https://github.com/acme/billing"}))
+                                    return_value=indexed_urls))
     stack.enter_context(patch("utils.visualization_utils.log_interactive_dependency_graph"))
     stack.enter_context(patch.object(DurationTracker, "download_from_mlflow"))
     stack.enter_context(patch.object(DurationTracker, "upload_to_mlflow"))
@@ -88,7 +108,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
                                   token_tracker=TokenCostTracker())
     stack.enter_context(patch.object(analyzer, "query_with_llm", side_effect=offline_query))
     with redirect_stdout(sys.stderr):
-        report = asyncio.run(analyzer.generate_migration_report())
+        report = asyncio.run(analyzer.generate_migration_report(scan_mode=scan_mode))
     print(json.dumps({"queries": queries, "report": report}))
 '''
 
@@ -146,6 +166,41 @@ class TestApplicationMigrationPrompts(unittest.TestCase):
         for index in (0, 2, 3):
             self.assertIn("https://github.com/acme/web: library-alpha 3.4",
                           enhanced[index]["prompt"])
+
+    def test_every_report_section_receives_current_repository_scope(self):
+        import json
+
+        cases = (
+            ("single", "single-repo", "billing-main", ["https://github.com/acme/billing"]),
+            ("multi", "multi-repo", None,
+             ["https://github.com/acme/billing", "https://github.com/acme/web"]),
+            ("context", "single-repo-with-context", "billing-main",
+             ["https://github.com/acme/billing"]),
+        )
+        for mode, scan_mode, focal_slug, urls in cases:
+            with self.subTest(mode=mode):
+                result = self.generate_report(mode)
+                self.assertEqual(len(result["queries"]), 12)
+                for query in result["queries"]:
+                    prompt = query["prompt"]
+                    scope = prompt.split("--- BEGIN REPOSITORY SCOPE METADATA ---\n", 1)[1]
+                    scope = scope.split("\n--- END REPOSITORY SCOPE METADATA ---", 1)[0]
+                    self.assertEqual(json.loads(scope), {
+                        "scan_mode": scan_mode,
+                        "focal_repository_slug": focal_slug,
+                        "indexed_repository_urls": urls,
+                    })
+
+    def test_context_prompts_keep_sibling_provenance_and_path_exclusions(self):
+        result = self.generate_report("context")
+        for query in result["queries"][2:]:
+            self.assertIn("provided by repository https://github.com/acme/web, slug web-main",
+                          query["prompt"])
+        for index in (1, 7):
+            prompt = result["queries"][index]["prompt"]
+            self.assertIn("| private/ | excluded by .augurignore |", prompt)
+            self.assertIn("**Repository: https://github.com/acme/web** (web-main)", prompt)
+            self.assertIn("None encountered during ingestion", prompt)
 
 
 if __name__ == "__main__":

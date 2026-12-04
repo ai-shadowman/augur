@@ -75,6 +75,12 @@ on the single-repository paths, so this run and a plain single-repository run of
 the same repository replace each other's results. The catalog of all listed
 repositories, `repo_catalog.json`, is logged with the multi-repository metadata.
 
+Report prompts distinguish repository ownership from scan coverage. External context
+repositories are not excluded repositories; a focal report uses their derived context
+without claiming a complete detailed assessment of every sibling. Findings and migration
+actions retain the owning repository URL/slug. Exclusion claims require explicit scan
+metadata at the repository or path scope; missing retrieved evidence is a coverage gap.
+
 Exact target versions, CVEs, supported upgrade paths, and support-status claims
 require supplied reference evidence. Without it, the prompts recommend a
 direction, mark verification tasks, and use `null` for unknown JSON scalar
