@@ -26,7 +26,7 @@ def graphrag_indexing_op(codebase_dir: Input[Dataset],
                           graphrag_dir: Output[Dataset], result: Output[Metrics],
                           git_repo: str = "", git_branch: str = "", multi_repo: bool = False,
                           pipeline_run_id: str = "", project_slug: str = "",
-                          project_workspace: str = ""):
+                          project_workspace: str = "", scan_mode: str = ""):
 
     import logging
     import os
@@ -57,6 +57,7 @@ def graphrag_indexing_op(codebase_dir: Input[Dataset],
                 multi_repo=multi_repo,
                 pipeline_run_id=pipeline_run_id,
                 project_slug=project_slug,
+                scan_mode=scan_mode,
             )
             result.log_metric("success", 1)
         finally:
@@ -280,6 +281,7 @@ def _run_pipeline(
     pipeline_run_id: str = "",
     project_slug: str = "",
     project_workspace: str = "",
+    scan_mode: str = "",
 ) -> Dataset:
 
     task = graphrag_indexing_op(
@@ -290,6 +292,7 @@ def _run_pipeline(
         pipeline_run_id=pipeline_run_id,
         project_slug=project_slug,
         project_workspace=project_workspace,
+        scan_mode=scan_mode,
     )
 
     graphrag_evaluation_op(

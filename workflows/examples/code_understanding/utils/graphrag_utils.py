@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import ssl
@@ -731,7 +732,7 @@ class DependencyAnalyzer:
         }
 
     @timed("analysis.report")
-    async def generate_migration_report(self):
+    async def generate_migration_report(self, scan_mode: str = ""):
         """Generate a high-level migration report"""
 
         from loaders.default_asset_loader import DefaultAssetLoader
@@ -758,10 +759,13 @@ class DependencyAnalyzer:
                 self.graphrag_dir,
                 os.path.join(self.graphrag_dir, "output"),
                 os.path.join(self.graphrag_dir, "input"),
-                os.path.dirname(self.graphrag_dir),
-                os.getenv("PARENT_TARGET_PATH", "target"),
-                os.getenv("PARENT_SOURCE_PATH", "source"),
             ]
+            if self.multi_repo:
+                candidate_dirs.extend([
+                    os.path.dirname(self.graphrag_dir),
+                    os.getenv("PARENT_TARGET_PATH", "target"),
+                    os.getenv("PARENT_SOURCE_PATH", "source"),
+                ])
             if self.git_slug:
                 candidate_dirs.extend([
                     os.path.join(os.getenv("PARENT_TARGET_PATH", "target"), self.git_slug),
@@ -770,7 +774,7 @@ class DependencyAnalyzer:
                 ])
             for dur_file in find_all_telemetry_files(candidate_dirs, "durations.json"):
                 dur_tracker.load_and_merge(dur_file, current_stage="Analysis")
-                if not self.git_slug and dur_tracker.git_slug:
+                if not self.multi_repo and not self.git_slug and dur_tracker.git_slug:
                     self.git_slug = dur_tracker.git_slug
             try:
                 dur_tracker.download_from_mlflow(git_slug=self.git_slug, multi_repo=self.multi_repo, current_stage="Analysis")
@@ -784,7 +788,7 @@ class DependencyAnalyzer:
                 from utils.duration_tracker import find_all_telemetry_files
                 for tokens_file in find_all_telemetry_files(candidate_dirs, "tokens.json"):
                     self.token_tracker.load_and_merge(tokens_file, current_stage="Analysis")
-                    if not self.git_slug and self.token_tracker.git_slug:
+                    if not self.multi_repo and not self.git_slug and self.token_tracker.git_slug:
                         self.git_slug = self.token_tracker.git_slug
                 try:
                     self.token_tracker.download_from_mlflow(
@@ -802,7 +806,7 @@ class DependencyAnalyzer:
             from utils.code_metrics_tracker import CodeMetricsTracker, extract_data_generation_code_metrics
             code_tracker = CodeMetricsTracker.get_instance(git_slug=self.git_slug)
             extract_data_generation_code_metrics(candidate_dirs, code_tracker)
-            if not self.git_slug and code_tracker.git_slug:
+            if not self.multi_repo and not self.git_slug and code_tracker.git_slug:
                 self.git_slug = code_tracker.git_slug
             code_tracker.download_from_mlflow(git_slug=self.git_slug, multi_repo=self.multi_repo, current_stage="Analysis")
         except Exception as e:
@@ -814,6 +818,15 @@ class DependencyAnalyzer:
         report_start_perf = time.perf_counter()
 
         git_urls = self._extract_indexed_git_urls()
+        repository_scope_context = (
+            "\n\n--- BEGIN REPOSITORY SCOPE METADATA ---\n"
+            + json.dumps({
+                "scan_mode": scan_mode or ("multi-repo" if self.multi_repo else "single-repo"),
+                "focal_repository_slug": None if self.multi_repo else self.git_slug or None,
+                "indexed_repository_urls": sorted(git_urls),
+            })
+            + "\n--- END REPOSITORY SCOPE METADATA ---\n"
+        )
 
         git_urls_list = "\n".join("- " + url for url in sorted(git_urls))
         title = f"# Migration Report\n{git_urls_list}\n\n---\n"
@@ -871,6 +884,7 @@ class DependencyAnalyzer:
                         "\nAccount for these coverage gaps without inferring excluded content. "
                         "Do not repeat the inventory; it appears separately in the report.\n"
                     )
+                prompt += repository_scope_context
                 result = await self.query_with_llm(prompt,
                                                    bypass_index=bypass_index,
                                                    use_global=use_global)

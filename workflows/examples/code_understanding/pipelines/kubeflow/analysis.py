@@ -27,7 +27,7 @@ def generate_migration_report_op(graphrag_dir: Input[Dataset], report: Output[Ma
                                   multi_repo: bool = False,
                                   pipeline_run_id: str = "",
                                   project_slug: str = "",
-                                  project_workspace: str = ""):
+                                  project_workspace: str = "", scan_mode: str = ""):
 
     import logging
     import os
@@ -50,6 +50,7 @@ def generate_migration_report_op(graphrag_dir: Input[Dataset], report: Output[Ma
             multi_repo=multi_repo,
             pipeline_run_id=pipeline_run_id,
             project_slug=project_slug,
+            scan_mode=scan_mode,
         )
 
     try:
@@ -128,6 +129,7 @@ def _run_pipeline(
     pipeline_run_id: str = "",
     project_slug: str = "",
     project_workspace: str = "",
+    scan_mode: str = "",
 ):
 
     generate_migration_report_op(
@@ -138,6 +140,7 @@ def _run_pipeline(
         pipeline_run_id=pipeline_run_id,
         project_slug=project_slug,
         project_workspace=project_workspace,
+        scan_mode=scan_mode,
     )
 
 
