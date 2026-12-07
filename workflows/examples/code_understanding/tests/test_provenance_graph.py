@@ -630,6 +630,93 @@ class TestBelongsTo(unittest.TestCase):
         self.assertEqual(report.belongs_to_added, 2)
 
 
+class TestGroundRepositoryPerRepository(unittest.TestCase):
+    """A single-repo-with-context index holds every listed repository; each keeps its own."""
+
+    FOCAL = ("https://github.com/org/train.git", "org-train-main")
+    LIBRARY = ("https://github.com/org/timetable.git", "org-timetable-main")
+    CONSUMER = ("https://github.com/org/notifier.git", "org-notifier-main")
+
+    @staticmethod
+    def files(repo, paths, runtime):
+        url, slug = repo
+        return [CorpusFile(path=p, git_repo=url, git_slug=slug, multi_repo=True, runtime=runtime)
+                for p in paths]
+
+    def ground(self, rows, edges=(), per_repository=True):
+        # The focal repository has the most files, so it is the majority slug.
+        indexed = Corpus(files=self.files(self.FOCAL, ["train/a.java", "train/b.java", "pom.xml"], "Java 11")
+                         + self.files(self.LIBRARY, ["timetable/client.java", "pom.xml"], "Java 8")
+                         + self.files(self.CONSUMER, ["notifier/consumer.py"], "Python 3.7"))
+        report = GroundingReport()
+        entities, relationships = graph.ground_repository(
+            indexed, entity_frame(rows), edge_frame(edges), report, per_repository=per_repository)
+        return entities, relationships, report
+
+    def test_each_repository_keeps_its_own_entity_url_and_runtime(self):
+        entities, _, _ = self.ground([("ORG-TRAIN-MAIN::TRAIN/A.JAVA", "MODULE", "A.")])
+        repositories = entities[entities["type"] == "REPOSITORY"].set_index("title")["description"]
+        self.assertEqual(dict(repositories), {
+            "ORG-NOTIFIER-MAIN": "Repository hosted at https://github.com/org/notifier.git. "
+                                 "Runtime stack: Python 3.7.",
+            "ORG-TIMETABLE-MAIN": "Repository hosted at https://github.com/org/timetable.git. "
+                                  "Runtime stack: Java 8.",
+            "ORG-TRAIN-MAIN": "Repository hosted at https://github.com/org/train.git. "
+                              "Runtime stack: Java 11.",
+        })
+
+    def test_a_sibling_repository_entity_is_not_absorbed_into_the_majority(self):
+        _, relationships, report = self.ground(
+            [("ORG-TIMETABLE-MAIN", "REPOSITORY", "The timetable library."),
+             ("TIMETABLE", "REPOSITORY", "Hosted at https://github.com/org/timetable.git."),
+             ("UNKNOWN_REPO", "REPOSITORY", "A repository."),
+             ("ORG-TIMETABLE-MAIN::TIMETABLE/CLIENT.JAVA", "MODULE", "Client.")],
+            [("TIMETABLE", "ORG-TIMETABLE-MAIN::TIMETABLE/CLIENT.JAVA", "contains", 1.0)])
+        self.assertEqual(report.repository_absorbed, ["TIMETABLE", "UNKNOWN_REPO"])
+        self.assertEqual(set(zip(relationships["source"], relationships["target"])),
+                         {("ORG-TIMETABLE-MAIN", "ORG-TIMETABLE-MAIN::TIMETABLE/CLIENT.JAVA")})
+
+    def test_modules_belong_to_the_repository_their_slug_names(self):
+        _, relationships, report = self.ground([
+            ("ORG-TRAIN-MAIN::TRAIN/A.JAVA", "MODULE", "A."),
+            ("ORG-TIMETABLE-MAIN::TIMETABLE/CLIENT.JAVA", "MODULE", "Client."),
+            ("ORG-NOTIFIER-MAIN::NOTIFIER/CONSUMER.PY", "MODULE", "Consumer."),
+        ])
+        self.assertEqual(set(zip(relationships["source"], relationships["target"])), {
+            ("ORG-TRAIN-MAIN::TRAIN/A.JAVA", "ORG-TRAIN-MAIN"),
+            ("ORG-TIMETABLE-MAIN::TIMETABLE/CLIENT.JAVA", "ORG-TIMETABLE-MAIN"),
+            ("ORG-NOTIFIER-MAIN::NOTIFIER/CONSUMER.PY", "ORG-NOTIFIER-MAIN"),
+        })
+        self.assertEqual(report.belongs_to_added, 3)
+
+    def test_an_unprefixed_entity_belongs_only_where_one_repository_has_the_file(self):
+        _, relationships, _ = self.ground([
+            ("NOTIFIER/CONSUMER.PY", "MODULE", "Created from the header."),
+            ("POM.XML", "MODULE", "Two repositories have one."),
+            ("UTILS", "MODULE", "No indexed file has this name."),
+        ])
+        self.assertEqual(set(zip(relationships["source"], relationships["target"])),
+                         {("NOTIFIER/CONSUMER.PY", "ORG-NOTIFIER-MAIN")})
+
+    def test_without_the_flag_a_multi_repo_index_is_grounded_exactly_as_before(self):
+        entities, relationships, report = self.ground(
+            [("ORG-TIMETABLE-MAIN", "REPOSITORY", "The timetable library."),
+             ("ORG-NOTIFIER-MAIN::NOTIFIER/CONSUMER.PY", "MODULE", "Consumer.")],
+            per_repository=False)
+        self.assertEqual(list(entities[entities["type"] == "REPOSITORY"]["title"]), ["ORG-TRAIN-MAIN"])
+        self.assertEqual(report.repository_absorbed, ["ORG-TIMETABLE-MAIN"])
+        self.assertEqual(set(zip(relationships["source"], relationships["target"])),
+                         {("ORG-NOTIFIER-MAIN::NOTIFIER/CONSUMER.PY", "ORG-TRAIN-MAIN")})
+
+    def test_ground_passes_the_flag_through(self):
+        indexed = Corpus(files=self.files(self.FOCAL, ["train/a.java", "train/b.java"], None)
+                         + self.files(self.LIBRARY, ["timetable/client.java"], None))
+        rows = [("ORG-TIMETABLE-MAIN::TIMETABLE/CLIENT.JAVA", "MODULE", "Client.")]
+        entities, _, _ = graph.ground(indexed, entity_frame(rows), edge_frame(), per_repository=True)
+        self.assertEqual(sorted(entities[entities["type"] == "REPOSITORY"]["title"]),
+                         ["ORG-TIMETABLE-MAIN", "ORG-TRAIN-MAIN"])
+
+
 class TestGround(unittest.TestCase):
     """Both passes together, in the order the workflow runs them."""
 

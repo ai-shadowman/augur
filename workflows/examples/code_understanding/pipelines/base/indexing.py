@@ -174,7 +174,8 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                 prepare_indexing_config(graphrag_source_path,
                                         git_slug=git_slug or "",
                                         git_repo=git_repo or "",
-                                        multi_repo=multi_repo)
+                                        multi_repo=multi_repo,
+                                        **({"scan_mode": scan_mode} if scan_mode else {}))
             cm_copy = dur_tracker.measure(stage="Indexing", step="Copy Source to Input") if dur_tracker else nullcontext()
             with cm_copy:
                 logging.info("Copying source code to GraphRAG directory...")
@@ -218,7 +219,19 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
             )
             with cm_exec:
                 logging.info(f"Running index for git_slug={git_slug}, multi_repo={multi_repo}...")
-                run_graphrag(graphrag_source_path)
+                # Only single-repo-with-context passes a scan_mode; other runs skip this and never see the flag.
+                per_repository_env = None
+                if scan_mode:
+                    from provenance.pipeline import PER_REPOSITORY_ENV
+                    from utils.repo_catalog import SCAN_MODE
+                    if scan_mode == SCAN_MODE:
+                        per_repository_env = PER_REPOSITORY_ENV
+                        os.environ[per_repository_env] = "1"
+                try:
+                    run_graphrag(graphrag_source_path)
+                finally:
+                    if per_repository_env:
+                        os.environ.pop(per_repository_env, None)
         finally:
             # Extract indexing tokens from GraphRAG output files (stats.json, text_units.parquet)
             if token_tracker:
@@ -477,8 +490,16 @@ class IndexingPipeline:
         pipeline_run_id: str = "",
         project_slug: str = "",
         git_repos: list | None = None,
+        scan_mode: str = "",
+        git_repo: str = "",
+        git_branch: str = "",
     ):
-        """Runs GraphRAG indexing and evaluation across the combined multi-repo codebase."""
+        """Runs GraphRAG indexing and evaluation across the combined multi-repo codebase.
+
+        In single-repo-with-context mode (``scan_mode``) the index is built from an annotated copy
+        that also names the focal repository's imports of sibling code; the path is returned for
+        the focal report.
+        """
         if pipeline_run_id:
             return
 
@@ -500,17 +521,29 @@ class IndexingPipeline:
 
         download_code_metadata_directories(git_repos, parent_target_path)
 
+        codebase_path = parent_target_path
+        if scan_mode:
+            from utils.repo_catalog import SCAN_MODE, prepare_context_codebase
+
+            if scan_mode == SCAN_MODE:
+                # A sibling of parent_target_path, never inside it, so a plain multi-repo index cannot pick it up.
+                codebase_path = f"{os.path.normpath(parent_target_path)}-{SCAN_MODE}"
+                prepare_context_codebase(git_repo, git_branch or "main", git_repos,
+                                         parent_target_path, codebase_path)
+
         result = self.run(
-            codebase_path=parent_target_path,
+            codebase_path=codebase_path,
             graphrag_source_path=graphrag_source_path,
             git_repo="",
             git_branch="",
             multi_repo=True,
             project_slug=resolved_slug,
+            scan_mode=scan_mode,
         )
 
         if result.get("status") != "success":
             raise Exception(f"GraphRAG indexing failed: {result.get('fail_message', '')}")
+        return graphrag_source_path
 
 
 ##############################################################################

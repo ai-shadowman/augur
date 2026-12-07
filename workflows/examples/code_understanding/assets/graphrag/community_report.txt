@@ -21,13 +21,6 @@ the following form:
 If multiple repository entities are present, list each git URL on a separate line before the
 rest of the summary text. If no repository entity is present in the community, omit this line.
 
-Preserve each component's owning repository URL/slug and any "provided by repository"
-annotations. A community can span repositories; do not describe its components as
-belonging to a single repository merely because they are grouped together.
-An external repository is not an excluded repository. Report exclusion only when
-explicit scan metadata establishes it; missing community evidence means coverage
-is unknown, not that a repository was unscanned.
-
 # Report Structure
 
 The report should include the following sections:

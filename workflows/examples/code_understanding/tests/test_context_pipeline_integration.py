@@ -199,7 +199,6 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         namespace = {
             "os": os, "uses_kfp": lambda: True, "SCAN_MODE": "single-repo-with-context",
             "validate_focal_repo_op": record("validate"),
-            "annotate_focal_repo_op": record("annotate"),
             "DataGenerationPipeline": types.SimpleNamespace(run_multi_repo=record("generate")),
             "IndexingPipeline": types.SimpleNamespace(run_multi_repo=record("overview-index"), run=record("focal-index")),
             "AnalysisPipeline": types.SimpleNamespace(run_multi_repo=record("overview-report"), run=record("focal-report")),
@@ -210,86 +209,57 @@ class TestContextPipelineWorkspace(unittest.TestCase):
             runnable_repos=json.dumps(REPOS),
             project_workspace="team-a", project_slug="portfolio",
         )
-        for stage in ("validate", "generate", "overview-index", "overview-report", "annotate", "focal-index", "focal-report"):
+        for stage in ("validate", "generate", "overview-index", "overview-report", "focal-report"):
             self.assertEqual(calls[stage]["project_workspace"], "team-a", stage)
-        for stage in ("validate", "generate", "annotate"):
+        for stage in ("validate", "generate"):
             self.assertEqual(calls[stage]["runnable_repos"], json.dumps(REPOS), stage)
         for stage in ("overview-index", "overview-report"):
             self.assertEqual(calls[stage]["project_slug"], "portfolio")
-        for stage in ("focal-index", "focal-report"):
-            self.assertEqual(calls[stage]["scan_mode"], "single-repo-with-context")
-
-    def test_annotate_focal_repo_op_normalizes_omitted_git_branch(self):
-        source = ROOT / "pipelines/kubeflow/single_repo_with_context.py"
-        tree = ast.parse(source.read_text(encoding="utf-8"))
-        function = next(
-            n for n in tree.body
-            if isinstance(n, ast.FunctionDef) and n.name == "annotate_focal_repo_op"
+        # One combined index, annotated for the focal repository, feeds both reports.
+        self.assertNotIn("focal-index", calls)
+        self.assertEqual(
+            {key: calls["overview-index"][key] for key in ("scan_mode", "git_repo", "git_branch")},
+            {"scan_mode": "single-repo-with-context", "git_repo": REPOS[0]["git_repo"], "git_branch": "main"},
         )
-        function.decorator_list = []
-        # Strip KFP type annotations (Output[Dataset]) so exec works without kfp installed
-        for arg in function.args.args:
-            arg.annotation = None
+        self.assertEqual(calls["overview-report"]["graphrag_dir"], "graph")
+        self.assertEqual(
+            {key: calls["focal-report"][key] for key in ("graphrag_dir", "git_repo", "multi_repo", "scan_mode")},
+            {"graphrag_dir": "graph", "git_repo": REPOS[0]["git_repo"], "multi_repo": False,
+             "scan_mode": "single-repo-with-context"},
+        )
 
-        from contextlib import contextmanager
-        captured = {}
-        stubs = types.ModuleType("stubs")
-
-        kubeflow_mod = types.ModuleType("utils.kubeflow_utils")
-        kubeflow_mod.setup_logging = lambda *a, **kw: None
-
-        @contextmanager
-        def _fake_out(_artifact):
-            yield "/tmp/fake-codebase"
-
-        kubeflow_mod.write_to_output_artifact = _fake_out
-
-        loader_utils_mod = types.ModuleType("utils.loader_utils")
-
-        def _fake_download(git_repos, parent_target_path):
-            # Reproduce loader_utils.download_code_metadata_directories indexing git_data["git_branch"]
-            for item in git_repos:
-                _ = item["git_repo"], item["git_branch"]
-            captured["downloaded"] = list(git_repos)
-
-        loader_utils_mod.download_code_metadata_directories = _fake_download
-
-        repo_catalog_mod = types.ModuleType("utils.repo_catalog")
-
-        def _fake_prepare(git_repo, git_branch, git_repos, parent_target_path, dest_dir):
-            captured["prepared"] = list(git_repos)
-
-        repo_catalog_mod.prepare_focal_codebase = _fake_prepare
-
+    def run_multi_repo(self, **kwargs):
         from unittest.mock import patch
-        with patch.dict(
-            sys.modules,
-            {
-                "utils.kubeflow_utils": kubeflow_mod,
-                "utils.loader_utils": loader_utils_mod,
-                "utils.repo_catalog": repo_catalog_mod,
-            },
-        ), patch.dict(os.environ, {"GIT_REPO_LIST_CONTENTS": ""}, clear=False):
-            ns = {}
-            exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), "exec"), ns)
-            ns["annotate_focal_repo_op"](
-                git_repo="https://github.com/org/focal",
-                git_branch="main",
-                parent_target_path="target",
-                codebase_dir=object(),
-                runnable_repos=json.dumps([
-                    {"git_repo": "https://github.com/org/focal"},
-                    {"git_repo": "https://github.com/org/sibling"},
-                ]),
-                project_workspace="team-a",
-            )
 
-        expected = [
-            {"git_repo": "https://github.com/org/focal", "git_branch": "main"},
-            {"git_repo": "https://github.com/org/sibling", "git_branch": "main"},
-        ]
-        self.assertEqual(captured["downloaded"], expected)
-        self.assertEqual(captured["prepared"], expected)
+        from pipelines.base.indexing import IndexingPipeline
+
+        calls = {}
+
+        def fake_run(_self, **run_kwargs):
+            calls.update(run_kwargs)
+            return {"status": "success"}
+
+        repos = [{"git_repo": REPOS[0]["git_repo"]}, REPOS[1]]
+        with patch("utils.loader_utils.download_code_metadata_directories") as download, \
+             patch("utils.repo_catalog.prepare_context_codebase") as prepare, \
+             patch.object(IndexingPipeline, "run", fake_run):
+            path = IndexingPipeline().run_multi_repo(
+                "target", graphrag_source_path="graph", project_slug="portfolio", git_repos=repos, **kwargs)
+        download.assert_called_once_with(repos, "target")
+        return path, calls, prepare, repos
+
+    def test_plain_multi_repo_indexing_reads_the_target_directory_untouched(self):
+        path, calls, prepare, _ = self.run_multi_repo()
+        prepare.assert_not_called()
+        self.assertEqual((path, calls["codebase_path"], calls["scan_mode"]), ("graph", "target", ""))
+
+    def test_context_indexing_builds_from_an_annotated_copy_beside_the_target(self):
+        path, calls, prepare, repos = self.run_multi_repo(
+            scan_mode="single-repo-with-context", git_repo=REPOS[0]["git_repo"], git_branch="")
+        prepare.assert_called_once_with(REPOS[0]["git_repo"], "main", repos, "target",
+                                        "target-single-repo-with-context")
+        self.assertEqual((path, calls["codebase_path"], calls["scan_mode"]),
+                         ("graph", "target-single-repo-with-context", "single-repo-with-context"))
 
     def test_local_context_pipeline_passes_resolved_repos_to_overview_stages(self):
         source = ROOT / "pipelines/orchestrator.py"
@@ -309,8 +279,11 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         class FakeIdx:
             def run_multi_repo(self, parent_target_path="", project_slug="", git_repos=None, **kwargs):
                 observed["overview_index"] = list(git_repos) if git_repos is not None else "reloaded_from_env"
+                observed["overview_index_kwargs"] = kwargs
+                return "combined-graph"
 
             def run(self, **kwargs):
+                observed["focal_index"] = kwargs
                 return {"status": "success"}
 
         class FakeAnalysis:
@@ -318,7 +291,7 @@ class TestContextPipelineWorkspace(unittest.TestCase):
                 observed["overview_analysis"] = list(git_repos) if git_repos is not None else "reloaded_from_env"
 
             def run(self, **kwargs):
-                pass
+                observed["focal_report"] = kwargs
 
         loader_mod = types.ModuleType("loaders.default_asset_loader")
         loader_mod.DefaultAssetLoader = lambda: types.SimpleNamespace(download=lambda *_: [])
@@ -326,11 +299,6 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         metrics_mod.CodeMetricsTracker = types.SimpleNamespace(reset_instance=lambda **_: None)
         catalog_mod = types.ModuleType("utils.repo_catalog")
         catalog_mod.require_focal_in_list = lambda repo, branch, repos: "org-focal-main"
-
-        def _fake_prepare(repo, branch, repos, parent_target, annotated):
-            observed["prepare"] = list(repos)
-
-        catalog_mod.prepare_focal_codebase = _fake_prepare
 
         from unittest.mock import patch
         namespace = {
@@ -365,4 +333,11 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         self.assertEqual(observed["generation"], expected)
         self.assertEqual(observed["overview_index"], expected)
         self.assertEqual(observed["overview_analysis"], expected)
-        self.assertEqual(observed["prepare"], expected)
+        self.assertEqual(observed["overview_index_kwargs"], {
+            "scan_mode": "single-repo-with-context", "git_repo": "https://github.com/org/focal", "git_branch": "main",
+        })
+        self.assertNotIn("focal_index", observed)
+        self.assertEqual(observed["focal_report"], {
+            "graphrag_source_path": "combined-graph", "git_repo": "https://github.com/org/focal",
+            "git_branch": "main", "multi_repo": False, "scan_mode": "single-repo-with-context",
+        })

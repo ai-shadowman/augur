@@ -249,7 +249,8 @@ def ground_modules(
     return frame, relationships
 
 
-def ground_repository(corpus: Corpus, entities, relationships, report: GroundingReport):
+def ground_repository(corpus: Corpus, entities, relationships, report: GroundingReport,
+                      per_repository: bool = False):
     """Make the repository entity the one the headers declared, and only one.
 
     The model is asked to emit exactly one repository entity named with the
@@ -257,6 +258,11 @@ def ground_repository(corpus: Corpus, entities, relationships, report: Grounding
     ``UNKNOWN`` and ``UNKNOWN_REPO`` from chunks where it lost the header.
     The slug is in the header, so the right count and the right name are both
     known without asking.
+
+    With ``per_repository`` (single-repo-with-context indexing only), an index
+    whose headers name several slugs gets one repository entity per slug, and
+    each entity belongs to the repository that owns it. Without it, every other
+    run keeps the single-repository grounding above.
     """
     import pandas as pd
 
@@ -265,14 +271,17 @@ def ground_repository(corpus: Corpus, entities, relationships, report: Grounding
         logger.warning("no slug in any document header; repository entity left alone")
         return entities, relationships
 
-    title = slug.upper()
+    slugs = sorted(corpus.slugs())
+    repositories = (
+        {s: Corpus(files=[f for f in corpus.files if f.git_slug == s]) for s in slugs}
+        if per_repository and len(slugs) > 1 else {slug: corpus}
+    )
     frame = entities.reset_index(drop=True)
     types = types_of(frame)
-    rows = list(frame.index[types.isin(REPOSITORY_TYPES)])
-
-    sentences = [f"Repository hosted at {corpus.git_repo}."]
-    if corpus.runtime:
-        sentences.append(f"Runtime stack: {corpus.runtime}.")
+    claimed: dict[str, list] = {s: [] for s in repositories}
+    for i in frame.index[types.isin(REPOSITORY_TYPES)]:
+        claimed[_repository_slug(frame.at[i, "title"], frame.at[i, "description"],
+                                 repositories, slug)].append(i)
 
     repo_units = (
         _union_ids(frame["text_unit_ids"]) if "text_unit_ids" in frame else []
@@ -280,36 +289,81 @@ def ground_repository(corpus: Corpus, entities, relationships, report: Grounding
     if not repo_units and relationships is not None and "text_unit_ids" in relationships:
         repo_units = _union_ids(relationships["text_unit_ids"])
 
-    if rows:
-        rows.sort(key=lambda i: str(frame.at[i, "title"]) != title)
-        renames = {
-            str(frame.at[i, "title"]): title
-            for i in rows
-            if str(frame.at[i, "title"]) != title
-        }
-        report.repository_absorbed = sorted(renames)
-        keep = collapse(frame, rows, title, "REPOSITORY")
-        if "text_unit_ids" in frame and not _union_ids([frame.at[keep, "text_unit_ids"]]) and repo_units:
-            frame.at[keep, "text_unit_ids"] = list(repo_units)
-        body = str(frame.at[keep, "description"] or "")
-        for sentence in sentences:
-            body = body.replace(sentence, "").strip()
-        frame.at[keep, "description"] = " ".join([*sentences, body]).strip()
-        frame = frame.drop(index=[i for i in rows if i != keep]).reset_index(drop=True)
-        relationships = rewrite_edges(relationships, renames, report)
-    else:
-        frame = pd.concat([frame, pd.DataFrame([{
-            "title": title,
-            "type": "REPOSITORY",
-            "description": " ".join(sentences),
-            "text_unit_ids": list(repo_units),
-            "frequency": 1,
-        }])], ignore_index=True)
-        report.created.append(title)
+    renames: dict[str, str] = {}
+    drop: list = []
+    created: list[dict] = []
+    for s, owned in repositories.items():
+        title = s.upper()
+        sentences = [f"Repository hosted at {owned.git_repo}."]
+        if owned.runtime:
+            sentences.append(f"Runtime stack: {owned.runtime}.")
+        rows = claimed[s]
+        if rows:
+            rows.sort(key=lambda i: str(frame.at[i, "title"]) != title)
+            renames.update({
+                str(frame.at[i, "title"]): title
+                for i in rows
+                if str(frame.at[i, "title"]) != title
+            })
+            keep = collapse(frame, rows, title, "REPOSITORY")
+            if "text_unit_ids" in frame and not _union_ids([frame.at[keep, "text_unit_ids"]]) and repo_units:
+                frame.at[keep, "text_unit_ids"] = list(repo_units)
+            body = str(frame.at[keep, "description"] or "")
+            for sentence in sentences:
+                body = body.replace(sentence, "").strip()
+            frame.at[keep, "description"] = " ".join([*sentences, body]).strip()
+            drop.extend(i for i in rows if i != keep)
+        else:
+            created.append({
+                "title": title,
+                "type": "REPOSITORY",
+                "description": " ".join(sentences),
+                "text_unit_ids": list(repo_units),
+                "frequency": 1,
+            })
+            report.created.append(title)
 
-    report.repository = title
-    relationships = _belongs_to(frame, relationships, title, report, corpus.multi_repo)
+    report.repository_absorbed = sorted(renames)
+    frame = frame.drop(index=drop).reset_index(drop=True)
+    if created:
+        frame = pd.concat([frame, pd.DataFrame(created)], ignore_index=True)
+    relationships = rewrite_edges(relationships, renames, report)
+
+    report.repository = slug.upper()
+    if len(repositories) == 1:
+        return frame, _belongs_to(frame, relationships, slug.upper(), report, corpus.multi_repo)
+    owner = _entity_repository(corpus, repositories)
+    for s in repositories:
+        relationships = _belongs_to(frame, relationships, s.upper(), report, owner=owner)
     return frame, relationships
+
+
+def _repository_slug(title, description, repositories: dict, default: str) -> str:
+    """The slug a repository entity names, by title and then by URL; ``default`` for the rest."""
+    name, text = str(title).lower(), str(description or "").lower()
+    return (
+        next((s for s in repositories if s.lower() == name), None)
+        or next((s for s, owned in repositories.items()
+                 if owned.git_repo and owned.git_repo.lower() in text), None)
+        or default
+    )
+
+
+def _entity_repository(corpus: Corpus, repositories: dict):
+    """Title -> owning repository title: the ``<slug>::`` prefix, else the one repository with that file."""
+    known = {s.upper() for s in repositories}
+    homes: dict[str, set[str]] = {}
+    for f in corpus.files:
+        homes.setdefault(f.title, set()).add(f.git_slug.upper())
+
+    def owner(title: str) -> str | None:
+        prefix = title.split("::", 1)[0].upper()
+        if "::" in title and prefix in known:
+            return prefix
+        found = homes.get(title, set())
+        return next(iter(found)) if len(found) == 1 else None
+
+    return owner
 
 
 def _corrected_owner(key: str, corpus_symbols, corpus_index, checkout) -> str | None:
@@ -402,11 +456,14 @@ def ground_symbols(entities, relationships, report: GroundingReport, documents, 
 
 def _belongs_to(
     entities, relationships, repository: str, report: GroundingReport, multi_repo: bool = True,
+    owner=None,
 ):
     """Emit the ``BELONGS_TO`` edges the prompt used to ask for.
 
     This is a join, not a judgement: the membership of an entity in the only
-    repository being indexed is not something a model needs to decide.
+    repository being indexed is not something a model needs to decide. With
+    ``owner`` (title -> repository title or ``None``), only the entities that
+    ``owner`` assigns to ``repository`` are linked to it.
     """
     import pandas as pd
 
@@ -414,12 +471,14 @@ def _belongs_to(
     wanted = {
         str(t) for t, k in zip(entities["title"].astype(str), types, strict=False)
         if k in BELONGS_TO_TYPES and str(t) != repository
-        # In a single-repo index "<slug>::<name>" is another repository's module.
-        # Slugs always contain "-"; language namespaces (MYAPP::UTILS) never do.
-        and (multi_repo or not (
-            "::" in str(t)
-            and "-" in (prefix := str(t).split("::", 1)[0])
-            and prefix.lower() != repository.lower()
+        and (owner(str(t)) == repository if owner else (
+            # In a single-repo index "<slug>::<name>" is another repository's module.
+            # Slugs always contain "-"; language namespaces (MYAPP::UTILS) never do.
+            multi_repo or not (
+                "::" in str(t)
+                and "-" in (prefix := str(t).split("::", 1)[0])
+                and prefix.lower() != repository.lower()
+            )
         ))
     }
     if not wanted:
@@ -467,7 +526,7 @@ def _belongs_to(
         }
         for title in new
     ])
-    report.belongs_to_added = len(new)
+    report.belongs_to_added += len(new)
     if relationships is None or not len(relationships):
         return rows
     return pd.concat([relationships, rows], ignore_index=True)
@@ -480,6 +539,7 @@ def ground(
     text_units=None,
     facts=None,
     documents=None,
+    per_repository: bool = False,
 ) -> tuple[Any, Any, GroundingReport]:
     """Run every reconciliation and return the corrected tables.
 
@@ -494,6 +554,8 @@ def ground(
     checked against. Without it the module layer is still reconciled and the
     symbol layer is skipped, since the declarations have to be read from
     somewhere and no other table holds them.
+
+    ``per_repository`` is passed to :func:`ground_repository`.
     """
     report = GroundingReport(
         entities_before=len(entities),
@@ -510,7 +572,9 @@ def ground(
         entities, relationships = ground_symbols(
             entities, relationships, report, documents, facts,
         )
-    entities, relationships = ground_repository(corpus, entities, relationships, report)
+    entities, relationships = ground_repository(
+        corpus, entities, relationships, report, per_repository=per_repository,
+    )
 
     entities = entities.reset_index(drop=True)
     if relationships is not None and len(relationships):

@@ -46,7 +46,7 @@ from utils.token_tracker import TokenCostTracker
 multi_repo = sys.argv[1] == "multi"
 scan_mode = "single-repo-with-context" if sys.argv[1] == "context" else ""
 indexed_urls = {"https://github.com/acme/billing"}
-if multi_repo:
+if multi_repo or scan_mode:
     indexed_urls.add("https://github.com/acme/web")
 evidence = [
     "GRAPH-EVIDENCE",
@@ -167,29 +167,33 @@ class TestApplicationMigrationPrompts(unittest.TestCase):
             self.assertIn("https://github.com/acme/web: library-alpha 3.4",
                           enhanced[index]["prompt"])
 
-    def test_every_report_section_receives_current_repository_scope(self):
+    def test_context_report_sections_receive_scope_and_every_repository(self):
         import json
 
-        cases = (
-            ("single", "single-repo", "billing-main", ["https://github.com/acme/billing"]),
-            ("multi", "multi-repo", None,
-             ["https://github.com/acme/billing", "https://github.com/acme/web"]),
-            ("context", "single-repo-with-context", "billing-main",
-             ["https://github.com/acme/billing"]),
-        )
-        for mode, scan_mode, focal_slug, urls in cases:
+        from utils.graphrag_utils import CONTEXT_REPORT_RULES
+
+        result = self.generate_report("context")
+        self.assertEqual(len(result["queries"]), 12)
+        for query in result["queries"]:
+            prompt = query["prompt"]
+            scope = prompt.split("--- BEGIN REPOSITORY SCOPE METADATA ---\n", 1)[1]
+            scope, rules = scope.split("\n--- END REPOSITORY SCOPE METADATA ---\n", 1)
+            self.assertEqual(json.loads(scope), {
+                "scan_mode": "single-repo-with-context",
+                "focal_repository_slug": "billing-main",
+                "indexed_repository_urls": ["https://github.com/acme/billing", "https://github.com/acme/web"],
+            })
+            self.assertTrue(rules.startswith(CONTEXT_REPORT_RULES))
+
+    def test_single_and_multi_repo_prompts_carry_no_context_scope_or_rules(self):
+        for mode in ("single", "multi"):
             with self.subTest(mode=mode):
                 result = self.generate_report(mode)
                 self.assertEqual(len(result["queries"]), 12)
                 for query in result["queries"]:
-                    prompt = query["prompt"]
-                    scope = prompt.split("--- BEGIN REPOSITORY SCOPE METADATA ---\n", 1)[1]
-                    scope = scope.split("\n--- END REPOSITORY SCOPE METADATA ---", 1)[0]
-                    self.assertEqual(json.loads(scope), {
-                        "scan_mode": scan_mode,
-                        "focal_repository_slug": focal_slug,
-                        "indexed_repository_urls": urls,
-                    })
+                    self.assertNotIn("REPOSITORY SCOPE METADATA", query["prompt"])
+                    self.assertNotIn("context repository", query["prompt"])
+                    self.assertNotIn("Repository ownership and analysis coverage", query["prompt"])
 
     def test_context_prompts_keep_sibling_provenance_and_path_exclusions(self):
         result = self.generate_report("context")

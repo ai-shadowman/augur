@@ -589,6 +589,22 @@ class TestAnnotateFocalRepo(RealYaml):
             with self.subTest(name=name):
                 self.assertIs(parse_header((self.dest / "src" / name).read_text(encoding="utf-8")).multi_repo, False)
 
+    def test_combined_index_copy_keeps_multi_repo_and_annotates_imports(self):
+        import yaml
+
+        from provenance.corpus import parse_header
+
+        write_meta(self.source, "src/Model_metadata.txt", file_path="src/Model.java", git_repo="U", git_slug="S",
+                   multi_repo="true", imports_0="com.org.train.Train")
+        annotate_focal_repo(str(self.source), str(self.dest), self.CATALOG, self.FOCAL, single_repo=False)
+        code = (self.dest / "src" / "Model.txt").read_text(encoding="utf-8")
+        self.assertEqual(code, (self.HEADER + self.REST).replace("- [import] com.org.train.Train\n",
+                                                                self.ANNOTATED + "\n", 1))
+        meta = (self.dest / "src" / "Model_metadata.txt").read_text(encoding="utf-8")
+        self.assertEqual(yaml.safe_load(meta)["imports_0"], "com.org.train.Train " + self.ANNOTATION)
+        for text in (code, meta):
+            self.assertIs(parse_header(text).multi_repo, True)
+
     def test_metadata_without_code_file_is_still_rewritten(self):
         import yaml
 
@@ -674,7 +690,18 @@ class TestSaveRepoCatalog(unittest.TestCase):
 
 
 class TestExtractGraphPromptRule(unittest.TestCase):
-    PROMPT = (Path(__file__).resolve().parents[1] / "assets/graphrag/extract_graph.txt").read_text()
+    # The rule is added to the run's copy of the prompt in single-repo-with-context mode only.
+    ASSET = (Path(__file__).resolve().parents[1] / "assets/graphrag/extract_graph.txt").read_text()
+
+    def setUp(self):
+        from utils.prompt_utils import _CONTEXT_RULES
+
+        anchor, rule = _CONTEXT_RULES["extract_graph.txt"]
+        self.PROMPT = self.ASSET.replace(anchor, rule + anchor, 1)
+
+    def test_shared_asset_has_no_annotation_rule(self):
+        self.assertNotIn("provided by repository", self.ASSET)
+        self.assertNotEqual(self.PROMPT, self.ASSET)
 
     def test_prompt_recognises_the_annotation_format_annotation_writes(self):
         annotation = format_annotation([{"git_repo": "U", "git_slug": "S", "package": "p",
@@ -688,7 +715,7 @@ class TestExtractGraphPromptRule(unittest.TestCase):
         self.assertIn("CROSS_REPO_IMPORTS", rule[:700])
 
 
-class TestPrepareFocalCodebase(RealYaml):
+class TestPrepareContextCodebase(RealYaml):
     LIST = [{"git_repo": TRAIN, "git_branch": "main"}, {"git_repo": TIMETABLE}]
 
     def setUp(self):
@@ -696,7 +723,8 @@ class TestPrepareFocalCodebase(RealYaml):
         train, focal = (generate_slug_from_repo(repo, "main") for repo in (TRAIN, TIMETABLE))
         super().setUp()
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.parent, self.dest = tmp / "target", tmp / "target-single-repo-with-context" / "focal"
+        self.train_slug, self.focal_slug = train, focal
+        self.parent, self.dest = tmp / "target", tmp / "target-single-repo-with-context"
         focal = self.parent / focal
         write_meta(self.parent / train, "src/Train_metadata.txt",
                    file_path="src/Train.java", language="java", package="com.org.train", purpose="Models a train.")
@@ -707,21 +735,77 @@ class TestPrepareFocalCodebase(RealYaml):
         self.enterContext(patch("loaders.default_asset_loader.DefaultAssetLoader"))
 
     def prepare(self, git_repo):
-        from utils.repo_catalog import prepare_focal_codebase
+        from utils.repo_catalog import prepare_context_codebase
 
-        return prepare_focal_codebase(git_repo, "main", self.LIST, str(self.parent), str(self.dest))
+        return prepare_context_codebase(git_repo, "main", self.LIST, str(self.parent), str(self.dest))
 
-    def test_writes_catalog_and_annotated_copy_and_returns_counts(self):
+    def test_copies_every_repository_and_annotates_the_focal_one_in_place(self):
+        source = (self.parent / self.focal_slug / "src" / "Model.txt").read_text(encoding="utf-8")
         self.assertEqual(self.prepare(TIMETABLE), {"files": 1, "resolved_imports": 1, "unresolved_imports": 1})
         self.assertTrue((self.parent / "repo_catalog.json").is_file())
-        self.assertIn(f"- [import] com.org.train.Train (provided by repository {TRAIN}, slug ",
-                      (self.dest / "src" / "Model.txt").read_text(encoding="utf-8"))
+        annotated = (self.dest / self.focal_slug / "src" / "Model.txt").read_text(encoding="utf-8")
+        self.assertIn(f"- [import] com.org.train.Train (provided by repository {TRAIN}, slug ", annotated)
+        # The combined index keeps every header multi-repo, so the model still prefixes names with slugs.
+        self.assertIn("multi_repo true", annotated)
+        self.assertNotIn("multi_repo false", annotated)
+        self.assertTrue((self.dest / self.train_slug / "src" / "Train_metadata.txt").is_file())
+        # The data generation output other runs read is left as it was.
+        self.assertEqual((self.parent / self.focal_slug / "src" / "Model.txt").read_text(encoding="utf-8"), source)
+
+    def test_a_second_run_replaces_the_previous_copy(self):
+        self.prepare(TIMETABLE)
+        (self.dest / "stale.txt").write_text("from an earlier run", encoding="utf-8")
+        self.prepare(TIMETABLE)
+        self.assertFalse((self.dest / "stale.txt").exists())
 
     def test_unlisted_focal_fails_before_anything_is_written(self):
         with self.assertRaises(ValueError):
             self.prepare(RAIL)
         self.assertFalse((self.parent / "repo_catalog.json").exists())
         self.assertFalse(self.dest.exists())
+
+
+class TestPrepareIndexingConfigContextRules(unittest.TestCase):
+    ASSETS = Path(__file__).resolve().parents[1] / "assets/graphrag"
+    NAMES = ("extract_graph.txt", "community_report.txt")
+
+    def prepare(self, **kwargs):
+        from utils.prompt_utils import prepare_indexing_config
+
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / "prompts").mkdir()
+        for name in self.NAMES:
+            (tmp / "prompts" / name).write_text((self.ASSETS / name).read_text())
+        cwd = os.getcwd()
+        os.chdir(tmp)
+        self.addCleanup(os.chdir, cwd)
+        with patch("loaders.default_asset_loader.DefaultAssetLoader"):
+            prepare_indexing_config(str(tmp / "graph"), "s", "u", True, **kwargs)
+        read = lambda folder: {name: (folder / name).read_text() for name in self.NAMES}  # noqa: E731
+        return read(tmp / "graph" / "prompts"), read(tmp / "prompts")
+
+    def test_other_runs_index_with_the_prompt_assets_unchanged(self):
+        for kwargs in ({}, {"scan_mode": "something-else"}):
+            copied, _ = self.prepare(**kwargs)
+            for name in self.NAMES:
+                self.assertEqual(copied[name], (self.ASSETS / name).read_text(), name)
+
+    def test_context_runs_get_the_rules_in_their_own_copy_only(self):
+        copied, shared = self.prepare(scan_mode="single-repo-with-context")
+        self.assertIn("(provided by repository <url>, slug <slug>", copied["extract_graph.txt"])
+        self.assertIn("An external repository is not an excluded repository.", copied["community_report.txt"])
+        # The working-directory prompts are reused by later runs, so they stay as the assets.
+        for name in self.NAMES:
+            self.assertEqual(shared[name], (self.ASSETS / name).read_text(), name)
+
+    def test_a_prompt_without_its_anchor_fails_instead_of_dropping_the_rule(self):
+        from utils.prompt_utils import add_context_rules
+
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in self.NAMES:
+            (tmp / name).write_text("customised prompt\n")
+        with self.assertRaises(ValueError):
+            add_context_rules(str(tmp))
 
 
 class TestOrchestratorWiring(unittest.TestCase):

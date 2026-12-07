@@ -29,6 +29,17 @@ logging.basicConfig(level=os.environ.get('LOGLEVEL', 'INFO').upper())
 import pandas as pd
 
 
+# Appended after the scope metadata in single-repo-with-context report prompts only.
+CONTEXT_REPORT_RULES = """
+Repository scope rules (single-repo-with-context):
+- focal_repository_slug names the repository this report is about. Every other URL in indexed_repository_urls is a context repository: its source was scanned and indexed together with the focal repository, so its code is evidence for this report. Never describe a context repository as excluded, unscanned, or unavailable.
+- Consider every context repository for its effect on the focal repository, whether or not the focal code imports it: message brokers, queues and payload formats; RPC or HTTP contracts and schemas; shared libraries and versions; databases; runtime, build, and deployment settings. For each context repository, state the effects on the focal repository that its own files support, citing the owning repository URL and file paths, and what they mean for the focal repository's migration; or state that the indexed evidence shows no effect on the focal repository.
+- Ownership and coverage are separate facts. Preserve the owning repository URL/slug from source provenance and "provided by repository" import annotations for every component, finding, and migration action. Do not present context-repository code as part of the focal repository, and do not merge repositories into a "monorepo" because their entities appear in the same graph, community, or summary.
+- Call a repository or path "excluded" or "not scanned" only when explicit scan metadata or scope instructions establish that fact at that scope. An ignored path does not exclude its whole repository. Repository headings in an ignored-locations inventory identify ownership; they are not exclusion entries.
+- Source provenance and explicit scope metadata take precedence over earlier generated answers. Correct unsupported exclusion or ownership claims instead of repeating them in later findings, migration plans, or JSON.
+"""
+
+
 class DependencyAnalyzer:
     """Query GraphRAG for dependency analysis"""
 
@@ -818,15 +829,22 @@ class DependencyAnalyzer:
         report_start_perf = time.perf_counter()
 
         git_urls = self._extract_indexed_git_urls()
-        repository_scope_context = (
-            "\n\n--- BEGIN REPOSITORY SCOPE METADATA ---\n"
-            + json.dumps({
-                "scan_mode": scan_mode or ("multi-repo" if self.multi_repo else "single-repo"),
-                "focal_repository_slug": None if self.multi_repo else self.git_slug or None,
-                "indexed_repository_urls": sorted(git_urls),
-            })
-            + "\n--- END REPOSITORY SCOPE METADATA ---\n"
-        )
+        # Only single-repo-with-context prompts carry scope metadata; other runs' prompts are unchanged.
+        repository_scope_context = ""
+        if scan_mode:
+            from utils.repo_catalog import SCAN_MODE
+
+            if scan_mode == SCAN_MODE:
+                repository_scope_context = (
+                    "\n\n--- BEGIN REPOSITORY SCOPE METADATA ---\n"
+                    + json.dumps({
+                        "scan_mode": scan_mode,
+                        "focal_repository_slug": None if self.multi_repo else self.git_slug or None,
+                        "indexed_repository_urls": sorted(git_urls),
+                    })
+                    + "\n--- END REPOSITORY SCOPE METADATA ---\n"
+                    + CONTEXT_REPORT_RULES
+                )
 
         git_urls_list = "\n".join("- " + url for url in sorted(git_urls))
         title = f"# Migration Report\n{git_urls_list}\n\n---\n"

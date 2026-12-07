@@ -215,7 +215,10 @@ def run_indexing_multi_repo_op(parent_target_path: str,
                                 eval_results: Output[Dataset],
                                 pipeline_run_id: str = "",
                                 project_slug: str = "",
-                                project_workspace: str = ""):
+                                project_workspace: str = "",
+                                scan_mode: str = "",
+                                git_repo: str = "",
+                                git_branch: str = ""):
     """Runs GraphRAG indexing and evaluation across the combined multi-repo codebase."""
 
     import logging
@@ -240,6 +243,9 @@ def run_indexing_multi_repo_op(parent_target_path: str,
                 graphrag_source_path=tmp_graphrag,
                 pipeline_run_id=pipeline_run_id,
                 project_slug=project_slug,
+                scan_mode=scan_mode,
+                git_repo=git_repo,
+                git_branch=git_branch,
             )
         finally:
             for save_dir in [tmp_graphrag, os.path.join(tmp_graphrag, "output")]:

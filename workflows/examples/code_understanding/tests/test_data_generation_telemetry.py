@@ -600,6 +600,24 @@ class TestIndexingTelemetryExclusion(unittest.TestCase):
             {"git_slug": None, "category": "indexing", "multi_repo": True},
         ])
 
+    def flag_during_indexing(self, **kwargs):
+        from provenance.pipeline import PER_REPOSITORY_ENV
+
+        (self.codebase / "Main.txt").write_text("application source", encoding="utf-8")
+        seen = []
+        with patch.dict(os.environ, {}):
+            os.environ.pop(PER_REPOSITORY_ENV, None)
+            self.run_indexing(lambda root: seen.append(os.environ.get(PER_REPOSITORY_ENV)), **kwargs)
+            after = os.environ.get(PER_REPOSITORY_ENV)
+        return seen, after
+
+    def test_context_mode_grounds_each_repository_only_while_graphrag_runs(self):
+        self.assertEqual(self.flag_during_indexing(scan_mode="single-repo-with-context"), (["1"], None))
+
+    def test_other_runs_never_set_the_per_repository_flag(self):
+        self.assertEqual(self.flag_during_indexing(), ([None], None))
+        self.assertEqual(self.flag_during_indexing(scan_mode="something-else"), ([None], None))
+
     def test_stale_nested_telemetry_is_removed_from_reused_input(self):
         stale = self.graphrag / "input" / "old-repo" / "tokens_metadata.txt"
         stale.parent.mkdir()
@@ -772,21 +790,18 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         }
         exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), self.pipeline)
 
-        def index_overview(pipeline, parent_target_path, project_slug="", git_repos=None):
-            return pipeline.run(str(self.target), str(self.graph),
-                                git_repo=self.focal_repo, git_branch="main", multi_repo=True,
-                                project_slug=project_slug)
+        def index_overview(pipeline, parent_target_path, project_slug="", git_repos=None, scan_mode="", **_):
+            pipeline.run(str(self.target), str(self.graph),
+                         git_repo=self.focal_repo, git_branch="main", multi_repo=True,
+                         project_slug=project_slug, scan_mode=scan_mode)
+            return str(self.graph)
 
         def analyze_overview(pipeline, project_slug="", git_repos=None):
             return pipeline.run(str(self.graph), git_repo=self.focal_repo, multi_repo=True,
                                 project_slug=project_slug)
 
-        def prepare_focal(git_repo, git_branch, git_repos, parent_target_path, dest_dir):
-            shutil.copytree(self.target / self.focal_slug, dest_dir)
-
         self.enterContext(patch.object(IndexingPipeline, "run_multi_repo", index_overview))
         self.enterContext(patch.object(AnalysisPipeline, "run_multi_repo", analyze_overview))
-        self.enterContext(patch("utils.repo_catalog.prepare_focal_codebase", side_effect=prepare_focal))
 
     def assert_focal_metrics(self):
         indexed = self.indexed_metrics[str(self.graph / self.focal_slug)]
@@ -802,7 +817,7 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         self.assertIn("**1** file analyzed across **1** language (Python)", report)
         self.assertNotIn("Java", report)
 
-    def test_local_focal_report_excludes_siblings_after_overview(self):
+    def test_local_focal_report_reads_every_repository_from_the_combined_index(self):
         self.pipeline["single_repo_with_context_pipeline"](
             git_repo=self.focal_repo, git_branch="main",
             parent_source_path=str(self.source), parent_target_path=str(self.target),
@@ -822,7 +837,13 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         self.assertEqual(index["artifact_path"], "results/datasets/repos/multi-repo/portfolio")
         self.assertEqual(index["tags"]["git_slug"], "portfolio")
         self.assertEqual(self.visualization.call_args_list[0].args[0].git_slug, "portfolio")
-        self.assert_focal_metrics()
+        # No focal-only index: the focal report reads the combined one, so its scope covers every repository.
+        self.assertEqual(list(self.indexed_metrics), [str(self.graph)])
+        self.assertEqual(self.visualization.call_args_list[1].args[0].git_slug, self.focal_slug)
+        focal = self.reports[f"migration_report_{self.focal_slug}.md"]
+        self.assertIn("**5** files analyzed across **2** languages", focal)
+        self.assertEqual(self.logged_results[f"migration_report_{self.focal_slug}.md"]["tags"]["scan_mode"],
+                         "single-repo-with-context")
 
     def test_plain_single_repo_report_excludes_sibling_artifacts(self):
         self.pipeline["single_repo_pipeline"](

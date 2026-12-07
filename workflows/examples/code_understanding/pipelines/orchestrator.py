@@ -24,7 +24,7 @@ if uses_kfp():
     from pipelines.kubeflow.data_generation import DataGenerationPipeline
     from pipelines.kubeflow.indexing import IndexingPipeline
     from pipelines.kubeflow.analysis import AnalysisPipeline
-    from pipelines.kubeflow.single_repo_with_context import annotate_focal_repo_op, validate_focal_repo_op
+    from pipelines.kubeflow.single_repo_with_context import validate_focal_repo_op
 else:
     from pipelines.base.data_generation import DataGenerationPipeline
     from pipelines.base.indexing import IndexingPipeline
@@ -179,33 +179,23 @@ def single_repo_with_context_pipeline(
             runnable_repos=runnable_repos,
             project_workspace=project_workspace,
         ).after(check)
+        # One index of every listed repository, the focal imports of sibling code annotated;
+        # the overview report and the focal report both read it.
         idx = IndexingPipeline.run_multi_repo(
             parent_target_path=parent_target_path,
             project_slug=project_slug,
             project_workspace=project_workspace,
+            scan_mode=SCAN_MODE,
+            git_repo=git_repo,
+            git_branch=git_branch,
         ).after(dg)
         AnalysisPipeline.run_multi_repo(
             graphrag_dir=idx.outputs["graphrag_dir"],
             project_slug=project_slug,
             project_workspace=project_workspace,
         )
-        focal = annotate_focal_repo_op(
-            git_repo=git_repo,
-            git_branch=git_branch,
-            parent_target_path=parent_target_path,
-            runnable_repos=runnable_repos,
-            project_workspace=project_workspace,
-        ).after(dg)
-        fidx = IndexingPipeline.run(
-            codebase_dir=focal.outputs["codebase_dir"],
-            git_repo=git_repo,
-            git_branch=git_branch,
-            multi_repo=False,
-            scan_mode=SCAN_MODE,
-            project_workspace=project_workspace,
-        )
         AnalysisPipeline.run(
-            graphrag_dir=fidx.output,
+            graphrag_dir=idx.outputs["graphrag_dir"],
             git_repo=git_repo,
             git_branch=git_branch,
             multi_repo=False,
@@ -218,7 +208,7 @@ def single_repo_with_context_pipeline(
 
         from loaders.default_asset_loader import DefaultAssetLoader
         from utils.code_metrics_tracker import CodeMetricsTracker
-        from utils.repo_catalog import prepare_focal_codebase, require_focal_in_list
+        from utils.repo_catalog import require_focal_in_list
 
         parsed_runnable = json.loads(runnable_repos or "[]") if runnable_repos else []
         env_repos = os.getenv("GIT_REPO_LIST_CONTENTS")
@@ -231,34 +221,21 @@ def single_repo_with_context_pipeline(
         focal_slug = require_focal_in_list(git_repo, git_branch, git_repos)
 
         DataGenerationPipeline().run_multi_repo(git_repos)
-        IndexingPipeline().run_multi_repo(
+        # One index of every listed repository; the overview report and the focal report both read it.
+        graphrag_source_path = IndexingPipeline().run_multi_repo(
             parent_target_path=parent_target_path,
             project_slug=project_slug,
             git_repos=git_repos,
+            scan_mode=SCAN_MODE,
+            git_repo=git_repo,
+            git_branch=git_branch,
         )
         AnalysisPipeline().run_multi_repo(
             project_slug=project_slug,
             git_repos=git_repos,
         )
 
-        # A sibling of parent_target_path, never inside it, so a later overview index cannot pick it up.
-        annotated_path = f"{os.path.normpath(parent_target_path)}-single-repo-with-context/{focal_slug}"
-        prepare_focal_codebase(git_repo, git_branch, git_repos, parent_target_path, annotated_path)
-        graphrag_source_path = os.path.join(
-            os.getenv("KFP_DATA_INDEXING_OUTPUT_PATH", "graph_rag_app/source"), focal_slug
-        )
-
         CodeMetricsTracker.reset_instance(git_slug=focal_slug, git_repo=git_repo)
-        result = IndexingPipeline().run(
-            codebase_path=annotated_path,
-            graphrag_source_path=graphrag_source_path,
-            git_repo=git_repo,
-            git_branch=git_branch,
-            multi_repo=False,
-            scan_mode=SCAN_MODE,
-        )
-        if result.get("status") != "success":
-            raise RuntimeError(result.get("fail_message"))
         AnalysisPipeline().run(
             graphrag_source_path=graphrag_source_path,
             git_repo=git_repo,
