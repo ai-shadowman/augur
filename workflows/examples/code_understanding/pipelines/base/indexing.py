@@ -15,7 +15,7 @@ from utils.otel_utils import enable_telemetry
 def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                             git_repo: str = "", git_branch: str = "", multi_repo: bool = False,
                             pipeline_run_id: str = "", project_slug: str = "",
-                            scan_mode: str = ""):
+                            scan_mode: str = "", git_repos: list | None = None):
     """Generates a GraphRAG index from the provided codebase."""
     if pipeline_run_id:
         return
@@ -26,11 +26,14 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
     from utils.graphrag_utils import DependencyAnalyzer
     from pipelines.graphrag import run_graphrag
     from utils.pipeline_utils import sanitize_slug
+    from utils.prompt_utils import resolve_repository_arguments
 
     nest_asyncio.apply()
 
     git_repo = "" if multi_repo else git_repo or os.getenv("GIT_REPO", "")
     git_branch = git_branch or os.getenv("GIT_BRANCH", "main")
+    git_repos = resolve_repository_arguments(
+        git_repo=git_repo, git_branch=git_branch, git_repos=git_repos, use_run_repos=multi_repo)
     clean_project_slug = sanitize_slug(project_slug)
     git_slug = (
         clean_project_slug
@@ -175,6 +178,7 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                                         git_slug=git_slug or "",
                                         git_repo=git_repo or "",
                                         multi_repo=multi_repo,
+                                        git_repos=git_repos,
                                         **({"scan_mode": scan_mode} if scan_mode else {}))
             cm_copy = dur_tracker.measure(stage="Indexing", step="Copy Source to Input") if dur_tracker else nullcontext()
             with cm_copy:
@@ -438,7 +442,8 @@ class IndexingPipeline:
 
     @enable_telemetry
     def run(self, codebase_path: str, graphrag_source_path: str, git_repo: str, git_branch: str,
-            multi_repo: bool = False, project_slug: str = "", scan_mode: str = ""):
+            multi_repo: bool = False, project_slug: str = "", scan_mode: str = "",
+            git_repos: list | None = None):
         """Generates a GraphRAG index and returns a status dict."""
         import traceback
         import os
@@ -449,7 +454,7 @@ class IndexingPipeline:
                                     graphrag_source_path=graphrag_source_path,
                                     git_repo=git_repo, git_branch=git_branch,
                                     multi_repo=multi_repo,
-                                    project_slug=project_slug, scan_mode=scan_mode)
+                                    project_slug=project_slug, scan_mode=scan_mode, git_repos=git_repos)
 
             logging.info("GraphRAG index generation complete.")
 
@@ -508,7 +513,8 @@ class IndexingPipeline:
         from utils.loader_utils import download_code_metadata_directories
         from utils.pipeline_utils import generate_multi_repo_slug
 
-        git_repos = git_repos if git_repos is not None else DefaultAssetLoader().load_run_repos()
+        from utils.prompt_utils import resolve_repository_arguments
+        git_repos = resolve_repository_arguments(git_repos=git_repos, use_run_repos=True)
         resolved_slug = generate_multi_repo_slug(git_repos, project_slug=project_slug)
 
         if graphrag_source_path is None:
@@ -539,6 +545,7 @@ class IndexingPipeline:
             multi_repo=True,
             project_slug=resolved_slug,
             scan_mode=scan_mode,
+            git_repos=git_repos,
         )
 
         if result.get("status") != "success":

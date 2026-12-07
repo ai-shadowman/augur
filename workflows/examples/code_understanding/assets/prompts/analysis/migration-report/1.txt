@@ -6,8 +6,8 @@ title: "### High-Level Summary"
 {% if multi_repo %}
 Provide a brief high-level summary of the repos in this codebase covering the
 purpose, architecture, and key dependencies of each repo.
-Include all the git urls you can find, including smaller repos. Treat repos with the
-same git url as a single repo.
+Include only repositories listed in the authoritative repository arguments, including smaller supplied repos.
+Copy their URLs exactly and treat entries with the same supplied git URL as a single repo.
 After all per-repository entries, add a short paragraph describing how the repositories relate to each other (omit if they are unrelated).
 {% else %}
 Provide a brief high-level summary of the codebase covering its purpose, architecture, and key dependencies.

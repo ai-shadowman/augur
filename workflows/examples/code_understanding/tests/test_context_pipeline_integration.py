@@ -211,7 +211,7 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         )
         for stage in ("validate", "generate", "overview-index", "overview-report", "focal-report"):
             self.assertEqual(calls[stage]["project_workspace"], "team-a", stage)
-        for stage in ("validate", "generate"):
+        for stage in ("validate", "generate", "overview-index", "overview-report", "focal-report"):
             self.assertEqual(calls[stage]["runnable_repos"], json.dumps(REPOS), stage)
         for stage in ("overview-index", "overview-report"):
             self.assertEqual(calls[stage]["project_slug"], "portfolio")
@@ -340,4 +340,5 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         self.assertEqual(observed["focal_report"], {
             "graphrag_source_path": "combined-graph", "git_repo": "https://github.com/org/focal",
             "git_branch": "main", "multi_repo": False, "scan_mode": "single-repo-with-context",
+            "git_repos": expected,
         })

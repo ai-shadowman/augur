@@ -156,7 +156,7 @@ class AnalysisPipeline:
     @enable_telemetry
     def run(self, graphrag_source_path: str, git_repo: str = "", git_branch: str = "",
             multi_repo: bool = False, pipeline_run_id: str = "", project_slug: str = "",
-            scan_mode: str = ""):
+            scan_mode: str = "", git_repos: list | None = None):
         """Generates a migration report from the GraphRAG index and returns the result."""
         import asyncio
         from loaders.default_asset_loader import DefaultAssetLoader
@@ -164,15 +164,18 @@ class AnalysisPipeline:
         from pipelines.base.data_generation import generate_git_slug
         from utils.loader_utils import download_graphrag_output_directory
         from utils.pipeline_utils import generate_multi_repo_slug, sanitize_slug
+        from utils.prompt_utils import resolve_repository_arguments
 
         git_repo = "" if multi_repo else git_repo or os.getenv("GIT_REPO", "")
         git_branch = git_branch or os.getenv("GIT_BRANCH", "main")
+        git_repos = resolve_repository_arguments(
+            git_repo=git_repo, git_branch=git_branch, git_repos=git_repos,
+            use_run_repos=multi_repo or scan_mode == "single-repo-with-context",
+            pipeline_run_id=pipeline_run_id)
         clean_project_slug = sanitize_slug(project_slug)
         if multi_repo and not clean_project_slug:
             try:
-                repos = DefaultAssetLoader().load_run_repos(run_id=pipeline_run_id or None)
-                if repos:
-                    clean_project_slug = generate_multi_repo_slug(repos)
+                clean_project_slug = generate_multi_repo_slug(git_repos)
             except Exception:
                 pass
         git_slug = (
@@ -268,7 +271,7 @@ class AnalysisPipeline:
         except Exception as e:
             logging.debug(f"CodeMetricsTracker handling in analysis: {e}")
 
-        report = asyncio.run(analyzer.generate_migration_report(scan_mode=scan_mode))
+        report = asyncio.run(analyzer.generate_migration_report(scan_mode=scan_mode, git_repos=git_repos))
 
         # Safeguard: ensure telemetry summaries are present in the final report
         if code_tracker and "### Project Codebase & Scope Summary" not in report:
@@ -332,11 +335,9 @@ class AnalysisPipeline:
         from utils.loader_utils import download_result_directory
         from utils.pipeline_utils import generate_multi_repo_slug
 
-        git_repos = (
-            git_repos
-            if git_repos is not None
-            else DefaultAssetLoader().load_run_repos(run_id=pipeline_run_id or None)
-        )
+        from utils.prompt_utils import resolve_repository_arguments
+        git_repos = resolve_repository_arguments(
+            git_repos=git_repos, use_run_repos=True, pipeline_run_id=pipeline_run_id)
         resolved_slug = (
             generate_multi_repo_slug(git_repos, project_slug=project_slug)
             if (git_repos or project_slug)
@@ -367,6 +368,7 @@ class AnalysisPipeline:
             multi_repo=True,
             pipeline_run_id=pipeline_run_id,
             project_slug=resolved_slug,
+            git_repos=git_repos,
         )
 
     @timed("analysis.adhoc_invocation")
@@ -528,7 +530,7 @@ def write_migration_report(graphrag_source_path: str, report_path: str,
                            git_repo: str = "", git_branch: str = "",
                            multi_repo: bool = False,
                            pipeline_run_id: str = "",
-                           project_slug: str = "", scan_mode: str = ""):
+                           project_slug: str = "", scan_mode: str = "", git_repos: list | None = None):
     """Run the migration report and write the result to report_path."""
     import os
     migration_report = AnalysisPipeline().run(
@@ -539,6 +541,7 @@ def write_migration_report(graphrag_source_path: str, report_path: str,
         pipeline_run_id=pipeline_run_id,
         project_slug=project_slug,
         scan_mode=scan_mode,
+        git_repos=git_repos,
     )
     if dirname := os.path.dirname(report_path):
         os.makedirs(dirname, exist_ok=True)

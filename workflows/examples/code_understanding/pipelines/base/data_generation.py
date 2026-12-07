@@ -975,16 +975,13 @@ class DataGenerationPipeline:
         import logging
         import os
         from loaders.default_asset_loader import DefaultAssetLoader
+        from utils.prompt_utils import resolve_repository_arguments
 
         repos = json.loads(runnable_repos or "[]") if runnable_repos else []
         if not repos:
             env_contents = os.getenv("GIT_REPO_LIST_CONTENTS", "[]") or "[]"
             repos = json.loads(env_contents)
-        if not repos:
-            try:
-                repos = DefaultAssetLoader().load_catalog_repos() or []
-            except Exception:
-                repos = []
+        repos = resolve_repository_arguments(git_repos=repos)
 
         for repo in repos:
             if isinstance(repo, dict):

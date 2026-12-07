@@ -767,9 +767,10 @@ class TestPrepareContextCodebase(RealYaml):
 
 class TestPrepareIndexingConfigContextRules(unittest.TestCase):
     ASSETS = Path(__file__).resolve().parents[1] / "assets/graphrag"
-    NAMES = ("extract_graph.txt", "community_report.txt")
+    NAMES = ("extract_graph.txt", "community_report.txt", "summarize_descriptions.txt",
+             "global_search_reduce_system_prompt.txt")
 
-    def prepare(self, **kwargs):
+    def prepare(self, git_branch="main", **kwargs):
         from utils.prompt_utils import prepare_indexing_config
 
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -780,15 +781,19 @@ class TestPrepareIndexingConfigContextRules(unittest.TestCase):
         os.chdir(tmp)
         self.addCleanup(os.chdir, cwd)
         with patch("loaders.default_asset_loader.DefaultAssetLoader"):
-            prepare_indexing_config(str(tmp / "graph"), "s", "u", True, **kwargs)
+            prepare_indexing_config(str(tmp / "graph"), "org-train-main", TRAIN, True,
+                                    git_repos=[{"git_repo": TRAIN, "git_branch": git_branch}], **kwargs)
         read = lambda folder: {name: (folder / name).read_text() for name in self.NAMES}  # noqa: E731
         return read(tmp / "graph" / "prompts"), read(tmp / "prompts")
 
-    def test_other_runs_index_with_the_prompt_assets_unchanged(self):
+    def test_all_runs_get_supplied_scope_without_modifying_shared_assets(self):
         for kwargs in ({}, {"scan_mode": "something-else"}):
-            copied, _ = self.prepare(**kwargs)
+            copied, shared = self.prepare(**kwargs)
             for name in self.NAMES:
-                self.assertEqual(copied[name], (self.ASSETS / name).read_text(), name)
+                self.assertIn("--- BEGIN AUTHORITATIVE REPOSITORY ARGUMENTS ---", copied[name])
+                self.assertIn(TRAIN, copied[name])
+                self.assertTrue(copied[name].endswith((self.ASSETS / name).read_text()), name)
+                self.assertEqual(shared[name], (self.ASSETS / name).read_text(), name)
 
     def test_context_runs_get_the_rules_in_their_own_copy_only(self):
         copied, shared = self.prepare(scan_mode="single-repo-with-context")
@@ -797,6 +802,14 @@ class TestPrepareIndexingConfigContextRules(unittest.TestCase):
         # The working-directory prompts are reused by later runs, so they stay as the assets.
         for name in self.NAMES:
             self.assertEqual(shared[name], (self.ASSETS / name).read_text(), name)
+
+    def test_branch_braces_remain_data_when_graphrag_formats_prompts(self):
+        from collections import defaultdict
+
+        copied, _ = self.prepare(git_branch="release/{v2}")
+        for name, prompt in copied.items():
+            rendered = prompt.format_map(defaultdict(lambda: "test-input"))
+            self.assertIn("{v2}", rendered, name)
 
     def test_a_prompt_without_its_anchor_fails_instead_of_dropping_the_rule(self):
         from utils.prompt_utils import add_context_rules

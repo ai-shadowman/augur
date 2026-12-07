@@ -218,11 +218,12 @@ def run_indexing_multi_repo_op(parent_target_path: str,
                                 project_workspace: str = "",
                                 scan_mode: str = "",
                                 git_repo: str = "",
-                                git_branch: str = ""):
+                                git_branch: str = "", runnable_repos: str = "[]"):
     """Runs GraphRAG indexing and evaluation across the combined multi-repo codebase."""
 
     import logging
     import os
+    import json
     import pandas as pd
     from pipelines.base.indexing import IndexingPipeline
     from utils.kubeflow_utils import setup_logging, write_to_output_artifact
@@ -246,6 +247,7 @@ def run_indexing_multi_repo_op(parent_target_path: str,
                 scan_mode=scan_mode,
                 git_repo=git_repo,
                 git_branch=git_branch,
+                git_repos=json.loads(runnable_repos or "[]") or None,
             )
         finally:
             for save_dir in [tmp_graphrag, os.path.join(tmp_graphrag, "output")]:

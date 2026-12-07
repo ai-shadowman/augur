@@ -40,7 +40,7 @@ Limit your response length to {max_length} words.
 
 Apply these rules when synthesizing the final response:
 
-1. Always identify repositories by their git_repo URL (found at the start of each repository entity's description), never by slug.
+1. Identify repositories only by URLs in the authoritative repository arguments, copied exactly. Do not accept conflicting repository identities from entity descriptions or analyst reports, and never infer an additional repository.
 2. Preserve exact original casing of all entity names from the source code (e.g. PaymentService not PAYMENTSERVICE, getPayment not GETPAYMENT).
 3. Use the fully qualified name exactly as it appears in the source data. If only a short name is present in the data, use only the short name.
    WRONG: game.play  (when the data shows only "play")

@@ -53,6 +53,9 @@ class DependencyAnalyzer:
         self.git_slug = git_slug
 
         self.multi_repo = multi_repo
+        # Search may auto-detect graph identities; reports must retain the supplied arguments.
+        self._requested_git_slug = git_slug
+        self._requested_multi_repo = multi_repo
 
         from utils.token_tracker import TokenCostTracker
         self.token_tracker = token_tracker or TokenCostTracker.get_instance()
@@ -743,10 +746,23 @@ class DependencyAnalyzer:
         }
 
     @timed("analysis.report")
-    async def generate_migration_report(self, scan_mode: str = ""):
+    async def generate_migration_report(self, scan_mode: str = "", git_repos: list | None = None):
         """Generate a high-level migration report"""
 
         from loaders.default_asset_loader import DefaultAssetLoader
+        from utils.prompt_utils import format_repository_scope, resolve_repository_arguments
+
+        git_repos = resolve_repository_arguments(git_repos=git_repos)
+        self.multi_repo = self._requested_multi_repo or (
+            not self._requested_git_slug and len({repo["git_repo"] for repo in git_repos}) > 1)
+        self.git_slug = self._requested_git_slug
+        if not self.git_slug and not self.multi_repo:
+            from utils.code_utils import generate_slug_from_repo
+
+            repo = git_repos[0]
+            self.git_slug = generate_slug_from_repo(repo["git_repo"], repo.get("git_branch") or "main")
+        authoritative_scope = format_repository_scope(
+            git_repos, focal_slug="" if self.multi_repo else self.git_slug)
 
         loader = DefaultAssetLoader()
 
@@ -828,7 +844,7 @@ class DependencyAnalyzer:
 
         report_start_perf = time.perf_counter()
 
-        git_urls = self._extract_indexed_git_urls()
+        git_urls = {repo["git_repo"] for repo in git_repos}
         # Only single-repo-with-context prompts carry scope metadata; other runs' prompts are unchanged.
         repository_scope_context = ""
         if scan_mode:
@@ -902,7 +918,7 @@ class DependencyAnalyzer:
                         "\nAccount for these coverage gaps without inferring excluded content. "
                         "Do not repeat the inventory; it appears separately in the report.\n"
                     )
-                prompt += repository_scope_context
+                prompt += repository_scope_context + authoritative_scope
                 result = await self.query_with_llm(prompt,
                                                    bypass_index=bypass_index,
                                                    use_global=use_global)

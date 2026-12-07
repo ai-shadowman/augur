@@ -27,10 +27,12 @@ def generate_migration_report_op(graphrag_dir: Input[Dataset], report: Output[Ma
                                   multi_repo: bool = False,
                                   pipeline_run_id: str = "",
                                   project_slug: str = "",
-                                  project_workspace: str = "", scan_mode: str = ""):
+                                  project_workspace: str = "", scan_mode: str = "",
+                                  runnable_repos: str = "[]"):
 
     import logging
     import os
+    import json
     from pipelines.base.analysis import write_migration_report
     from utils.kubeflow_utils import setup_logging, read_from_input_artifact
     setup_logging()
@@ -51,6 +53,7 @@ def generate_migration_report_op(graphrag_dir: Input[Dataset], report: Output[Ma
             pipeline_run_id=pipeline_run_id,
             project_slug=project_slug,
             scan_mode=scan_mode,
+            git_repos=json.loads(runnable_repos or "[]") or None,
         )
 
     try:
@@ -86,11 +89,13 @@ def run_analysis_multi_repo_op(
     pipeline_run_id: str = "",
     project_slug: str = "",
     project_workspace: str = "",
+    runnable_repos: str = "[]",
 ):
     """Runs migration report generation across the combined multi-repo GraphRAG index."""
 
     import logging
     import os
+    import json
     from pipelines.base.analysis import write_migration_report
     from utils.kubeflow_utils import setup_logging, read_from_input_artifact
     setup_logging()
@@ -105,6 +110,7 @@ def run_analysis_multi_repo_op(
             multi_repo=True,
             pipeline_run_id=pipeline_run_id,
             project_slug=project_slug,
+            git_repos=json.loads(runnable_repos or "[]") or None,
         )
 
     try:
@@ -130,6 +136,7 @@ def _run_pipeline(
     project_slug: str = "",
     project_workspace: str = "",
     scan_mode: str = "",
+    runnable_repos: str = "[]",
 ):
 
     generate_migration_report_op(
@@ -141,6 +148,7 @@ def _run_pipeline(
         project_slug=project_slug,
         project_workspace=project_workspace,
         scan_mode=scan_mode,
+        runnable_repos=runnable_repos,
     )
 
 

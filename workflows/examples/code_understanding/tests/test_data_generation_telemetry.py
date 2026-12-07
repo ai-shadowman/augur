@@ -389,7 +389,7 @@ class TestFallbackExtraction(unittest.TestCase):
         with patch.object(DefaultAssetLoader, "num_prompts", side_effect=lambda path: 8 if "enhanced" not in path else 0), \
              patch.object(DefaultAssetLoader, "download_prompt", side_effect=lambda path, **kwargs: (f"Analyze {path}", {"title": "Service Summary"})):
 
-            report = asyncio.run(analyzer.generate_migration_report())
+            report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
             # Verify Data Generation appears in both tables
             self.assertIn("Data Generation", report)
@@ -445,7 +445,7 @@ class TestFallbackExtraction(unittest.TestCase):
         with patch.object(DefaultAssetLoader, "num_prompts", side_effect=lambda path: 1 if "enhanced" not in path else 0), \
              patch.object(DefaultAssetLoader, "download_prompt", return_value=("What is this service?", {"title": "Service Summary"})):
 
-            report = asyncio.run(analyzer.generate_migration_report())
+            report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
             self.assertIn("### Project Codebase & Scope Summary", report)
             self.assertIn("Python", report)
@@ -533,7 +533,8 @@ class TestIndexingTelemetryExclusion(unittest.TestCase):
              patch("pipelines.graphrag.run_graphrag", side_effect=inspect_input), \
              patch.dict(os.environ, {"GIT_REPO": ""}):
             generate_graphrag_index.__wrapped__(
-                str(self.codebase), str(self.graphrag), multi_repo=True, **kwargs,
+                str(self.codebase), str(self.graphrag), multi_repo=True,
+                git_repos=[{"git_repo": "https://github.com/test/repo"}], **kwargs,
             )
         return log_results
 
@@ -793,12 +794,12 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         def index_overview(pipeline, parent_target_path, project_slug="", git_repos=None, scan_mode="", **_):
             pipeline.run(str(self.target), str(self.graph),
                          git_repo=self.focal_repo, git_branch="main", multi_repo=True,
-                         project_slug=project_slug, scan_mode=scan_mode)
+                         project_slug=project_slug, scan_mode=scan_mode, git_repos=git_repos)
             return str(self.graph)
 
         def analyze_overview(pipeline, project_slug="", git_repos=None):
             return pipeline.run(str(self.graph), git_repo=self.focal_repo, multi_repo=True,
-                                project_slug=project_slug)
+                                project_slug=project_slug, git_repos=git_repos)
 
         self.enterContext(patch.object(IndexingPipeline, "run_multi_repo", index_overview))
         self.enterContext(patch.object(AnalysisPipeline, "run_multi_repo", analyze_overview))

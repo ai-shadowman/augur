@@ -131,12 +131,14 @@ def multi_repo_pipeline(
             pipeline_run_id=pipeline_run_id,
             project_slug=project_slug,
             project_workspace=project_workspace,
+            runnable_repos=runnable_repos,
         ).after(dg)
         AnalysisPipeline.run_multi_repo(
             graphrag_dir=idx.outputs["graphrag_dir"],
             pipeline_run_id=pipeline_run_id,
             project_slug=project_slug,
             project_workspace=project_workspace,
+            runnable_repos=runnable_repos,
         )
     else:
         if project_workspace:
@@ -188,11 +190,13 @@ def single_repo_with_context_pipeline(
             scan_mode=SCAN_MODE,
             git_repo=git_repo,
             git_branch=git_branch,
+            runnable_repos=runnable_repos,
         ).after(dg)
         AnalysisPipeline.run_multi_repo(
             graphrag_dir=idx.outputs["graphrag_dir"],
             project_slug=project_slug,
             project_workspace=project_workspace,
+            runnable_repos=runnable_repos,
         )
         AnalysisPipeline.run(
             graphrag_dir=idx.outputs["graphrag_dir"],
@@ -201,18 +205,18 @@ def single_repo_with_context_pipeline(
             multi_repo=False,
             scan_mode=SCAN_MODE,
             project_workspace=project_workspace,
+            runnable_repos=runnable_repos,
         )
     else:
         if project_workspace:
             os.environ["PROJECT_WORKSPACE"] = project_workspace
 
-        from loaders.default_asset_loader import DefaultAssetLoader
         from utils.code_metrics_tracker import CodeMetricsTracker
         from utils.repo_catalog import require_focal_in_list
 
         parsed_runnable = json.loads(runnable_repos or "[]") if runnable_repos else []
         env_repos = os.getenv("GIT_REPO_LIST_CONTENTS")
-        raw_repos = parsed_runnable or (json.loads(env_repos) if env_repos else (DefaultAssetLoader().download("repos/repo_list.json") or []))
+        raw_repos = parsed_runnable or json.loads(env_repos or "[]")
         git_repos = [
             {**r, "git_branch": r.get("git_branch") or "main"}
             for r in raw_repos
@@ -242,6 +246,7 @@ def single_repo_with_context_pipeline(
             git_branch=git_branch,
             multi_repo=False,
             scan_mode=SCAN_MODE,
+            git_repos=git_repos,
         )
 
 
