@@ -249,6 +249,11 @@ class AnalysisPipeline:
                     )
                 except Exception as e:
                     logging.debug(f"Failed to download tokens from MLflow in analysis: {e}")
+                try:
+                    from utils.token_tracker import extract_benchmark_tokens
+                    extract_benchmark_tokens(candidate_dirs, analyzer.token_tracker)
+                except Exception as e:
+                    logging.debug(f"Benchmark token extraction in analysis: {e}")
         except Exception as e:
             logging.debug(f"TokenCostTracker handling in analysis: {e}")
 
@@ -463,13 +468,27 @@ class AnalysisPipeline:
                 dur_tracker = None
 
             cm = dur_tracker.measure(stage="Analysis", step="Adhoc Query") if dur_tracker else nullcontext()
-            with cm:
-                result = asyncio.run(analyzer.query_with_llm(
-                    question + postamble,
-                    retry_count=retry_count,
-                    use_global=use_global,
-                    response_type="Multiple Paragraphs, plain text, no markdown formatting",
-                ))
+            had_litellm_cb = getattr(analyzer.token_tracker, "_litellm_callback", None) is not None
+            had_openai_cb = bool(getattr(analyzer.token_tracker, "_openai_tracking_enabled", False))
+            if hasattr(analyzer, "token_tracker") and analyzer.token_tracker:
+                if not had_litellm_cb and hasattr(analyzer.token_tracker, "enable_litellm_callbacks"):
+                    analyzer.token_tracker.enable_litellm_callbacks(category="GraphRAG Global Search" if use_global else "GraphRAG Local Search")
+                if not had_openai_cb and hasattr(analyzer.token_tracker, "enable_openai_tracking"):
+                    analyzer.token_tracker.enable_openai_tracking(category="GraphRAG Global Search" if use_global else "GraphRAG Local Search")
+            try:
+                with cm:
+                    result = asyncio.run(analyzer.query_with_llm(
+                        question + postamble,
+                        retry_count=retry_count,
+                        use_global=use_global,
+                        response_type="Multiple Paragraphs, plain text, no markdown formatting",
+                    ))
+            finally:
+                if hasattr(analyzer, "token_tracker") and analyzer.token_tracker:
+                    if not had_openai_cb and hasattr(analyzer.token_tracker, "disable_openai_tracking"):
+                        analyzer.token_tracker.disable_openai_tracking()
+                    if not had_litellm_cb and hasattr(analyzer.token_tracker, "disable_litellm_callbacks"):
+                        analyzer.token_tracker.disable_litellm_callbacks()
 
             try:
                 analyzer.token_tracker.log_to_mlflow()

@@ -392,6 +392,13 @@
       "output_per_1m": 0.0,
       "aliases": ["e5-mistral-7b-instruct", "e5-mistral"]
     },
+    "mistral-embed": {
+      "provider": "Mistral",
+      "category": "embedding",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.0,
+      "aliases": ["mistralai/mistral-embed", "mistral"]
+    },
     "text-embedding-3-small": {
       "provider": "OpenAI",
       "category": "embedding",

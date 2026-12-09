@@ -69,7 +69,7 @@ def single_repo_pipeline(
             multi_repo=multi_repo,
             pipeline_run_id=pipeline_run_id,
             project_workspace=project_workspace,
-        )
+        ).after(idx)
     else:
         from pipelines.base.data_generation import generate_git_slug
 

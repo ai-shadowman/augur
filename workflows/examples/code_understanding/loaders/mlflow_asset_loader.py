@@ -415,12 +415,16 @@ class MlFlowAssetLoader(AssetLoader):
                     content = json.load(f) if uri.endswith(".json") else f.read()
                 merged = content if merged is None else merge_json_enrichment(merged, content)
                 latest_path = path
-            except Exception:
-                logging.info(
-                    "_download_and_merge_enrichments: skipping URI %s: %s",
-                    uri,
-                    traceback.format_exc(),
-                )
+            except Exception as exc:
+                msg = str(exc)
+                if "RESOURCE_DOES_NOT_EXIST" in msg or "404" in msg:
+                    logging.debug("_download_and_merge_enrichments: optional URI not found %s", uri)
+                else:
+                    logging.info(
+                        "_download_and_merge_enrichments: skipping URI %s: %s",
+                        uri,
+                        traceback.format_exc(),
+                    )
 
         if latest_path and merged is not None and len(uris) > 1:
             with open(latest_path, "w") as f:
@@ -870,7 +874,11 @@ class MlFlowAssetLoader(AssetLoader):
         """Downloads persisted user model pricing overrides from MLflow global enrichments."""
         from utils.model_pricing import PRICING_OVERRIDES_REL_PATH
 
-        data = self.download(PRICING_OVERRIDES_REL_PATH)
+        data = self.download(
+            PRICING_OVERRIDES_REL_PATH,
+            experiment_name=self.RESULT_DIRECTORY_ASSET_EXPERIMENT,
+            asset_tags={"category": "enrichments"},
+        )
         return data if isinstance(data, dict) else {}
 
     def save_model_pricing_override(self, model_id: str, entry: dict) -> dict:

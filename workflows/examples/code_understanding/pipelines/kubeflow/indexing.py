@@ -153,6 +153,15 @@ def graphrag_evaluation_op(graphrag_dir: Input[Dataset], eval_results: Output[Da
     except Exception as e:
         logging.debug(f"DurationTracker initialization skipped in graphrag_evaluation_op: {e}")
 
+    token_tracker = None
+    try:
+        from utils.token_tracker import TokenCostTracker
+        token_tracker = TokenCostTracker.reset_instance()
+        token_tracker.git_slug = git_slug
+        token_tracker.git_repo = git_repo
+    except Exception as e:
+        logging.debug(f"TokenCostTracker initialization skipped in graphrag_evaluation_op: {e}")
+
     with read_from_input_artifact(graphrag_dir) as tmp_graphrag:
         if dur_tracker:
             try:
@@ -204,6 +213,26 @@ def graphrag_evaluation_op(graphrag_dir: Input[Dataset], eval_results: Output[Da
             logging.info("\n" + summary)
         except Exception as e:
             logging.debug(f"Failed to print duration summary in evaluation pod: {e}")
+
+    if token_tracker:
+        save_dirs = [os.path.dirname(eval_results.path)]
+        if not os.path.splitext(eval_results.path)[1]:
+            save_dirs.append(eval_results.path)
+        for sdir in save_dirs:
+            try:
+                os.makedirs(sdir, exist_ok=True)
+                token_tracker.save_to_file(os.path.join(sdir, "tokens.json"))
+            except Exception as e:
+                logging.debug(f"Failed to persist tokens.json to {sdir}: {e}")
+        try:
+            token_tracker.upload_to_mlflow(git_slug=git_slug, stage="Evaluation", multi_repo=multi_repo)
+        except Exception as e:
+            logging.debug(f"Failed to upload tokens to MLflow in evaluation pod: {e}")
+        try:
+            tok_summary = token_tracker.format_summary()
+            logging.info("\n" + tok_summary)
+        except Exception as e:
+            logging.debug(f"Failed to print token summary in evaluation pod: {e}")
 
 
 @inject_secret_as_env(secret_name="code-understanding-env")

@@ -827,6 +827,9 @@ class DataGenerationPipeline:
                         dur_tracker=dur_tracker,
                         override_concurrency=override_concurrency,
                     )
+                    if token_tracker and bench_result:
+                        from utils.token_tracker import extract_benchmark_tokens
+                        extract_benchmark_tokens(bench_result, token_tracker)
                     prepare_environment(source_path=source_path, target_path=target_path,
                                         git_repo=git_repo, git_branch=git_branch,
                                         git_username=git_username, git_token=git_token)
@@ -862,6 +865,9 @@ class DataGenerationPipeline:
                     dur_tracker=None,
                     override_concurrency=override_concurrency,
                 )
+                if token_tracker and bench_result:
+                    from utils.token_tracker import extract_benchmark_tokens
+                    extract_benchmark_tokens(bench_result, token_tracker)
                 prepare_environment(source_path=source_path, target_path=target_path,
                                     git_repo=git_repo, git_branch=git_branch,
                                     git_username=git_username, git_token=git_token)
@@ -1022,6 +1028,11 @@ class DataGenerationPipeline:
             dur_tracker=dur_tr_init,
         )
         best_concurrency = int(bench_result.get("best_concurrency", 0) or 0)
+        try:
+            from utils.token_tracker import TokenCostTracker, extract_benchmark_tokens
+            extract_benchmark_tokens(bench_result, TokenCostTracker.get_instance())
+        except Exception:
+            pass
 
         pipeline_results = []
 

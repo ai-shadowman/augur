@@ -56,8 +56,8 @@ _QUANT_OR_DATE_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-# shortcut: 30s process-local cache for MLflow/disk overrides, invalidated on API writes
-_CACHE_TTL_SECONDS = 30.0
+# shortcut: 300s process-local cache for MLflow/disk overrides, invalidated on API writes
+_CACHE_TTL_SECONDS = 300.0
 _CACHE_LOCK = threading.RLock()
 _BUILTIN_CACHE: dict[str, Any] | None = None
 _SAVED_OVERRIDES_CACHE: dict[tuple[str, str], tuple[float, dict[str, dict[str, Any]]]] = {}
@@ -418,35 +418,46 @@ def resolve_model_pricing(
     catalog = get_effective_pricing_catalog(namespace=namespace, workspace=workspace)
     defaults = catalog["defaults"]
 
-    # Build lookup index: exact model keys take priority over aliases, custom/override/env over builtin
-    by_exact: dict[str, dict[str, Any]] = {}
-    by_basename: dict[str, dict[str, Any]] = {}
-    by_alias: dict[str, dict[str, Any]] = {}
+    candidates = _candidate_keys(model_name or "")
+    desired_cat = "embedding" if is_embed is True else ("chat" if is_embed is False else None)
 
-    for entry in catalog["models"]:
-        m_low = entry["model"].lower()
-        by_exact.setdefault(m_low, entry)
-        if "/" in m_low:
-            by_basename.setdefault(m_low.rsplit("/", 1)[-1], entry)
-        for alias in entry.get("aliases") or []:
-            a_low = str(alias).strip().lower()
-            if a_low:
-                by_alias.setdefault(a_low, entry)
+    def _find_match(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+        by_exact: dict[str, dict[str, Any]] = {}
+        by_basename: dict[str, dict[str, Any]] = {}
+        by_alias: dict[str, dict[str, Any]] = {}
+        for entry in entries:
+            m_low = entry["model"].lower()
+            by_exact.setdefault(m_low, entry)
+            if "/" in m_low:
+                by_basename.setdefault(m_low.rsplit("/", 1)[-1], entry)
+            for alias in entry.get("aliases") or []:
+                a_low = str(alias).strip().lower()
+                if a_low:
+                    by_alias.setdefault(a_low, entry)
+        for cand in candidates:
+            hit = by_exact.get(cand) or by_alias.get(cand) or by_basename.get(cand)
+            if hit is not None:
+                return hit
+        return None
 
-    for cand in _candidate_keys(model_name or ""):
-        matched_entry = by_exact.get(cand) or by_alias.get(cand) or by_basename.get(cand)
-        if matched_entry is not None:
-            return {
-                "matched": True,
-                "canonical_model": matched_entry["model"],
-                "provider": matched_entry["provider"],
-                "category": matched_entry["category"],
-                "source": matched_entry["source"],
-                "input_per_1m": matched_entry["input_per_1m"],
-                "output_per_1m": matched_entry["output_per_1m"],
-                "input_cost_per_token": matched_entry["input_cost_per_token"],
-                "output_cost_per_token": matched_entry["output_cost_per_token"],
-            }
+    matched_entry = (
+        _find_match([e for e in catalog["models"] if e["category"] == desired_cat])
+        if desired_cat
+        else None
+    ) or _find_match(catalog["models"])
+
+    if matched_entry is not None:
+        return {
+            "matched": True,
+            "canonical_model": matched_entry["model"],
+            "provider": matched_entry["provider"],
+            "category": matched_entry["category"],
+            "source": matched_entry["source"],
+            "input_per_1m": matched_entry["input_per_1m"],
+            "output_per_1m": matched_entry["output_per_1m"],
+            "input_cost_per_token": matched_entry["input_cost_per_token"],
+            "output_cost_per_token": matched_entry["output_cost_per_token"],
+        }
 
     inferred_cat = (
         "embedding"

@@ -559,6 +559,65 @@ class TestModelPricingFastAPIRoutes(unittest.TestCase):
                     any(m["model"] == "org/custom-embed-v1" for m in after_del["models"])
                 )
 
+    def test_mistral_embedding_resolves_to_mistral_embed_pricing(self):
+        """EMBED_LLM_ID=mistral and mistral-embed both resolve to hosted $0.10/1M embedding pricing."""
+        from utils.model_pricing import resolve_model_pricing
+        from utils.token_tracker import TokenCostTracker
+
+        mistral_alias = resolve_model_pricing("mistral", is_embed=True)
+        self.assertTrue(mistral_alias["matched"])
+        self.assertEqual(mistral_alias["category"], "embedding")
+        self.assertAlmostEqual(mistral_alias["input_per_1m"], 0.10)
+        self.assertEqual(mistral_alias["output_per_1m"], 0.0)
+
+        api_mistral = resolve_model_pricing("mistral-embed", is_embed=True)
+        self.assertTrue(api_mistral["matched"])
+        self.assertAlmostEqual(api_mistral["input_per_1m"], 0.10)
+
+        with patch.dict(os.environ, {"EMBED_LLM_ID": "mistral"}, clear=False):
+            os.environ.pop("EMBED_PRICE_PER_PROMPT_TOKEN", None)
+            tracker = TokenCostTracker(embed_model="mistral", print_to_console=False)
+            self.assertAlmostEqual(tracker.calculate_cost(8_878, 0, model="mistral"), 8_878 * 0.10e-6, places=7)
+
+    def test_litellm_registration_includes_cache_cost_fields(self):
+        """Registered LiteLLM model specs include zero cache_creation/cache_read costs to avoid startup warning spam."""
+        import utils.token_tracker as tt_mod
+        from utils.token_tracker import TokenCostTracker
+
+        fake_litellm = types.SimpleNamespace(register_model=MagicMock(), model_cost={})
+        with patch.object(tt_mod, "HAS_LITELLM", True), patch.object(tt_mod, "litellm", fake_litellm):
+            TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
+            fake_litellm.register_model.assert_called_once()
+            registered_map = fake_litellm.register_model.call_args[0][0]
+            spec = registered_map["openai/gpt-oss-120b"]
+            self.assertEqual(spec.get("cache_creation_input_token_cost"), 0.0)
+            self.assertEqual(spec.get("cache_read_input_token_cost"), 0.0)
+
+    def test_mlflow_missing_enrichment_logs_at_debug_not_info(self):
+        """404 RESOURCE_DOES_NOT_EXIST on optional enrichment URIs logs at DEBUG instead of INFO traceback spam."""
+        import logging
+        import loaders.mlflow_asset_loader as mal_mod
+        from loaders.mlflow_asset_loader import MlFlowAssetLoader
+
+        loader = MlFlowAssetLoader(namespace="demo-ns", workspace="default")
+        fake_mlflow = MagicMock()
+        fake_mlflow.artifacts.download_artifacts.side_effect = RuntimeError(
+            "404 Client Error: RESOURCE_DOES_NOT_EXIST: No such artifact: pricing/model_pricing_overrides.json"
+        )
+        with patch.object(mal_mod, "_ensure_mlflow_imported"), patch.object(
+            mal_mod, "mlflow", fake_mlflow, create=True
+        ):
+            with self.assertLogs(level="DEBUG") as log_cm:
+                res = loader._download_and_merge_enrichments(
+                    ["mlflow-artifacts:/118/run1/artifacts/pricing/model_pricing_overrides.json"]
+                )
+            self.assertIsNone(res)
+            info_404 = [
+                r for r in log_cm.records
+                if r.levelno >= logging.INFO and "_download_and_merge_enrichments" in r.getMessage()
+            ]
+            self.assertEqual(info_404, [])
+
 
 if __name__ == "__main__":
     unittest.main()

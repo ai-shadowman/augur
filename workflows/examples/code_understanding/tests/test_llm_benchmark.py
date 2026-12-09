@@ -561,6 +561,109 @@ class TestPipelineIntegrationWithGuideLLM(unittest.TestCase):
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0]["file_path"], "app_config.json")
 
+    def test_run_guidellm_benchmark_computes_request_and_token_totals(self):
+        cli_levels = [
+            {
+                "concurrency": 1,
+                "requests_per_second": 0.25,
+                "output_tokens_per_second": 64.0,
+                "tokens_per_second": 192.0,
+                "latency_mean_s": 4.0,
+                "ttft_ms": 120.0,
+                "itl_ms": 15.0,
+                "successful_requests": 5,
+                "failed_requests": 2,
+                "error_rate": 2 / 7,
+            },
+            {
+                "concurrency": 2,
+                "requests_per_second": 0.45,
+                "output_tokens_per_second": 115.0,
+                "tokens_per_second": 345.0,
+                "latency_mean_s": 4.2,
+                "ttft_ms": 140.0,
+                "itl_ms": 16.0,
+                "successful_requests": 44,
+                "failed_requests": 93,
+                "error_rate": 93 / 137,
+            },
+        ]
+        with patch("utils.llm_benchmark._find_guidellm_executable", return_value=["guidellm"]), \
+             patch("utils.llm_benchmark._detect_guidellm_subcommand", return_value="benchmark"), \
+             patch("utils.llm_benchmark._run_guidellm_cli_for_level", side_effect=cli_levels), \
+             patch.dict(
+                 os.environ,
+                 {
+                     "RUN_LLM_BENCHMARK": "true",
+                     "GRAPHRAG_LLM_API_BASE": "https://vllm.example.com/v1",
+                     "GRAPHRAG_LLM_ID": "openai/gpt-oss-120b",
+                 },
+                 clear=False,
+             ):
+            res = run_guidellm_benchmark(
+                concurrency_levels=[1, 2],
+                prompt_tokens=512,
+                output_tokens=256,
+                apply_env=False,
+            )
+
+        self.assertEqual(res["total_requests"], 49)
+        self.assertEqual(res["prompt_tokens_per_request"], 512)
+        self.assertEqual(res["output_tokens_per_request"], 256)
+        self.assertEqual(res["total_prompt_tokens"], 49 * 512)
+        self.assertEqual(res["total_output_tokens"], 49 * 256)
+
+    def test_base_data_generation_pipeline_records_benchmark_tokens(self):
+        from pipelines.base import data_generation
+        from utils.token_tracker import TokenCostTracker
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source_dir = os.path.join(tmpdir, "src")
+            target_dir = os.path.join(tmpdir, "target")
+            os.makedirs(source_dir, exist_ok=True)
+            os.makedirs(target_dir, exist_ok=True)
+
+            mock_bench_result = {
+                "best_concurrency": 4,
+                "api_base": "https://vllm.example.com/v1",
+                "model": "openai/gpt-oss-120b",
+                "runner": "guidellm",
+                "skipped": False,
+                "prompt_tokens_per_request": 512,
+                "output_tokens_per_request": 256,
+                "levels": [
+                    {
+                        "concurrency": 4,
+                        "output_tokens_per_second": 120.0,
+                        "requests_per_second": 0.5,
+                        "latency_mean_s": 2.0,
+                        "successful_requests": 10,
+                        "failed_requests": 0,
+                        "error_rate": 0.0,
+                    }
+                ],
+                "duration_seconds": 5.0,
+            }
+
+            with patch("utils.llm_benchmark.run_guidellm_benchmark", return_value=mock_bench_result), \
+                 patch("pipelines.base.data_generation.prepare_environment"), \
+                 patch("pipelines.base.data_generation.detect_languages", return_value=[]), \
+                 patch("pipelines.base.data_generation.load_external_data", return_value={}):
+                data_generation.DataGenerationPipeline().run(
+                    git_repo="https://github.com/example/repo",
+                    git_branch="main",
+                    source_path=source_dir,
+                    target_path=target_dir,
+                )
+
+            tok_tracker = TokenCostTracker.get_instance()
+            self.assertIn("GuideLLM Benchmark (openai/gpt-oss-120b)", tok_tracker.records)
+            rec = tok_tracker.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]
+            self.assertEqual(rec["calls"], 10)
+            self.assertEqual(rec["prompt_tokens"], 5120)
+            self.assertEqual(rec["output_tokens"], 2560)
+
+
 
 if __name__ == "__main__":
     unittest.main()

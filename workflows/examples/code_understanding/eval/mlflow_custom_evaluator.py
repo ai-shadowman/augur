@@ -112,6 +112,14 @@ class MlFlowCustomEvaluator(CustomEvaluator):
         except Exception as e:
             logging.debug(f"Failed to enable token tracking in MlFlowCustomEvaluator: {e}")
 
+    @staticmethod
+    def _set_eval_category(category: str) -> None:
+        try:
+            from utils.token_tracker import TokenCostTracker
+            TokenCostTracker.get_instance().set_category(category)
+        except Exception:
+            pass
+
     def _judge_model_uri(self) -> str:
         """Returns the MLflow judge model URI, using an OpenAI-compatible endpoint."""
         _configure_tls()
@@ -187,6 +195,7 @@ class MlFlowCustomEvaluator(CustomEvaluator):
         from litellm import completion
 
         repo_context = build_repo_context(graphrag_source_dir)
+        self._set_eval_category("Evaluation (Ground Truth)")
 
         try:
             response = completion(
@@ -230,6 +239,7 @@ class MlFlowCustomEvaluator(CustomEvaluator):
 
             analyzer = DependencyAnalyzer(root_dir=graphrag_source_dir, git_slug=git_slug or "", multi_repo=multi_repo)
 
+            self._set_eval_category("Evaluation (GraphRAG Search)")
             actual_answer, context_data = asyncio.run(analyzer.query_with_llm(input, include_context=True))
 
             context_str = DependencyAnalyzer.extract_context_content(context_data)
@@ -267,6 +277,7 @@ class MlFlowCustomEvaluator(CustomEvaluator):
                 if pipeline_run_id else {}
             )
             try:
+                self._set_eval_category("Evaluation (Judge)")
                 with mlflow.start_run(
                     experiment_id=experiment.experiment_id, run_name=self._RUN_NAME, tags=eval_tags
                 ):
@@ -367,7 +378,7 @@ class MlFlowCustomEvaluator(CustomEvaluator):
             use_global = bool(global_val) if pd.notna(global_val) else False
 
             try:
-
+                self._set_eval_category("Evaluation (GraphRAG Search)")
                 answer, context_data = asyncio.run(analyzer.query_with_llm(input_text, include_context=True, use_global=use_global))
 
                 context_str = DependencyAnalyzer.extract_context_content(context_data)
@@ -414,6 +425,7 @@ class MlFlowCustomEvaluator(CustomEvaluator):
 
         eval_results = None
         try:
+            self._set_eval_category("Evaluation (Judge)")
             with mlflow.start_run(experiment_id=experiment.experiment_id, tags=_eval_tags):
 
                 results = mlflow.evaluate(

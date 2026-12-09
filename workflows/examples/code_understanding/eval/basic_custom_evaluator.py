@@ -56,6 +56,14 @@ Respond ONLY with valid JSON in this exact format:
     def score_answer(self, question: str, reference: str, actual: str) -> dict:
         """Scores a single (question, reference, actual) triple using JUDGE_LLM via LiteLLM."""
         try:
+            from utils.token_tracker import TokenCostTracker
+            tracker = TokenCostTracker.get_instance()
+            if getattr(tracker, "_litellm_callback", None) is None:
+                tracker.enable_litellm_callbacks(category="Evaluation (Judge)")
+            tracker.set_category("Evaluation (Judge)")
+        except Exception:
+            pass
+        try:
             response = completion(
                 **_llm_kwargs("JUDGE"),
                 messages=[
@@ -108,10 +116,20 @@ Respond ONLY with valid JSON in this exact format:
         try:
 
             analyzer = DependencyAnalyzer(root_dir=graphrag_source_dir, git_slug=git_slug or "", multi_repo=multi_repo)
+            try:
+                from utils.token_tracker import TokenCostTracker
+                tracker = TokenCostTracker.get_instance()
+                if getattr(tracker, "_litellm_callback", None) is None:
+                    tracker.enable_litellm_callbacks(category="Evaluation (GraphRAG Search)")
+                tracker.set_category("Evaluation (GraphRAG Search)")
+            except Exception:
+                tracker = None
 
             actual_answer = asyncio.run(analyzer.query_with_llm(input))
 
             repo_context = build_repo_context(graphrag_source_dir)
+            if tracker is not None:
+                tracker.set_category("Evaluation (Ground Truth)")
 
             reference_response = completion(
                 **_llm_kwargs("GROUND_TRUTH"),
@@ -132,6 +150,8 @@ Respond ONLY with valid JSON in this exact format:
 
             reference_answer = reference_response.choices[0].message.content
 
+            if tracker is not None:
+                tracker.set_category("Evaluation (Judge)")
             judge_response = completion(
                 **_llm_kwargs("JUDGE"),
                 messages=[
@@ -215,7 +235,17 @@ Respond ONLY with valid JSON in this exact format:
 
         repo_context = build_repo_context(graphrag_source_dir)
 
+        try:
+            from utils.token_tracker import TokenCostTracker
+            eval_tracker = TokenCostTracker.get_instance()
+            if getattr(eval_tracker, "_litellm_callback", None) is None:
+                eval_tracker.enable_litellm_callbacks(category="Evaluation (Ground Truth)")
+        except Exception:
+            eval_tracker = None
+
         def _ground_truth(input_text):
+            if eval_tracker is not None:
+                eval_tracker.set_category("Evaluation (Ground Truth)")
             try:
                 return completion(
                     **_llm_kwargs("GROUND_TRUTH"),
@@ -240,6 +270,8 @@ Respond ONLY with valid JSON in this exact format:
         df["targets"] = df["inputs"].apply(_ground_truth)
 
         def _query(row):
+            if eval_tracker is not None:
+                eval_tracker.set_category("Evaluation (GraphRAG Search)")
             global_val = row.get("global_query", False)
             use_global = bool(global_val) if pd.notna(global_val) else False
             try:
@@ -253,6 +285,8 @@ Respond ONLY with valid JSON in this exact format:
         _METRIC_KEYS = ["faithfulness", "answer_relevance", "answer_similarity", "answer_correctness", "reasoning"]
 
         def _judge(row):
+            if eval_tracker is not None:
+                eval_tracker.set_category("Evaluation (Judge)")
             try:
                 response = completion(
                     **_llm_kwargs("JUDGE"),
