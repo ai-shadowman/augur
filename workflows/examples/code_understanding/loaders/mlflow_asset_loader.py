@@ -15,9 +15,10 @@ def _ensure_mlflow_imported():
         try:
             import mlflow as _mlflow
             try:
-                import mlflow.version as _mlflow_version
-                if not hasattr(_mlflow, "version"):
-                    _mlflow.version = _mlflow_version
+                if getattr(_mlflow, "__spec__", None) is not None or "mlflow.version" in sys.modules:
+                    import mlflow.version as _mlflow_version
+                    if not hasattr(_mlflow, "version"):
+                        _mlflow.version = _mlflow_version
             except ModuleNotFoundError:
                 pass
             from mlflow.tracking import MlflowClient as _MlflowClient
@@ -55,6 +56,7 @@ from utils.request_timing import timing_span, timed, timing_enabled
 from utils.artifact_measurement import measure_payload, upload_identity
 
 _REPO_CATALOG_LOCK = threading.Lock()
+_PRICING_CATALOG_LOCK = threading.Lock()
 
 
 def _repo_identity(entry: dict) -> tuple[str, str]:
@@ -863,6 +865,33 @@ class MlFlowAssetLoader(AssetLoader):
             remaining = _remove_from_repo_catalog(base, git_repo, git_branch)
             self.register_enrichments(enrichment_files={"repos/repo_list.json": remaining})
             return remaining
+
+    def load_model_pricing_overrides(self) -> dict:
+        """Downloads persisted user model pricing overrides from MLflow global enrichments."""
+        from utils.model_pricing import PRICING_OVERRIDES_REL_PATH
+
+        data = self.download(PRICING_OVERRIDES_REL_PATH)
+        return data if isinstance(data, dict) else {}
+
+    def save_model_pricing_override(self, model_id: str, entry: dict) -> dict:
+        """Persists a model pricing override or custom model to MLflow global enrichments."""
+        from utils.model_pricing import PRICING_OVERRIDES_REL_PATH, mutate_overrides_payload
+
+        with _PRICING_CATALOG_LOCK:
+            current = self.load_model_pricing_overrides()
+            updated = mutate_overrides_payload(current, model_id, entry)
+            self.register_enrichments(enrichment_files={PRICING_OVERRIDES_REL_PATH: updated})
+            return updated
+
+    def delete_model_pricing_override(self, model_id: str) -> dict:
+        """Removes a model pricing override or custom model from MLflow global enrichments."""
+        from utils.model_pricing import PRICING_OVERRIDES_REL_PATH, mutate_overrides_payload
+
+        with _PRICING_CATALOG_LOCK:
+            current = self.load_model_pricing_overrides()
+            updated = mutate_overrides_payload(current, model_id, None)
+            self.register_enrichments(enrichment_files={PRICING_OVERRIDES_REL_PATH: updated})
+            return updated
 
     def _resolve_purge_experiments(self, client) -> tuple[list[str], str | None]:
         from utils.pipeline_utils import resolve_mlflow_prefix

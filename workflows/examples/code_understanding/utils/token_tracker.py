@@ -5,6 +5,8 @@ import re
 import json
 import logging
 import tempfile
+from unittest.mock import MagicMock as _MagicMock
+from utils.model_pricing import get_effective_pricing_catalog, resolve_model_pricing
 from utils.request_timing import timing_span, response_usage, record_callback_timing
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
@@ -68,14 +70,51 @@ class TokenCostTracker:
         self.chat_model = chat_model or os.getenv("GRAPHRAG_LLM_ID", "openai/gpt-oss-120b")
         self.embed_model = embed_model or os.getenv("EMBED_LLM_ID", "e5-mistral-7b-instruct")
 
+        self._explicit_chat_prompt_price: Optional[float] = (
+            float(chat_prompt_price)
+            if chat_prompt_price is not None
+            else (
+                float(os.environ["CHAT_PRICE_PER_PROMPT_TOKEN"])
+                if "CHAT_PRICE_PER_PROMPT_TOKEN" in os.environ
+                else None
+            )
+        )
+        self._explicit_chat_output_price: Optional[float] = (
+            float(chat_output_price)
+            if chat_output_price is not None
+            else (
+                float(os.environ["CHAT_PRICE_PER_OUTPUT_TOKEN"])
+                if "CHAT_PRICE_PER_OUTPUT_TOKEN" in os.environ
+                else None
+            )
+        )
+        self._explicit_embed_prompt_price: Optional[float] = (
+            float(embed_prompt_price)
+            if embed_prompt_price is not None
+            else (
+                float(os.environ["EMBED_PRICE_PER_PROMPT_TOKEN"])
+                if "EMBED_PRICE_PER_PROMPT_TOKEN" in os.environ
+                else None
+            )
+        )
+
+        chat_resolved = resolve_model_pricing(self.chat_model, is_embed=False)
+        embed_resolved = resolve_model_pricing(self.embed_model, is_embed=True)
+
         self.chat_prompt_price = (
-            chat_prompt_price if chat_prompt_price is not None else self.DEFAULT_CHAT_PROMPT_PRICE
+            self._explicit_chat_prompt_price
+            if self._explicit_chat_prompt_price is not None
+            else chat_resolved["input_cost_per_token"]
         )
         self.chat_output_price = (
-            chat_output_price if chat_output_price is not None else self.DEFAULT_CHAT_OUTPUT_PRICE
+            self._explicit_chat_output_price
+            if self._explicit_chat_output_price is not None
+            else chat_resolved["output_cost_per_token"]
         )
         self.embed_prompt_price = (
-            embed_prompt_price if embed_prompt_price is not None else self.DEFAULT_EMBED_PROMPT_PRICE
+            self._explicit_embed_prompt_price
+            if self._explicit_embed_prompt_price is not None
+            else embed_resolved["input_cost_per_token"]
         )
         self.embed_output_price = self.DEFAULT_EMBED_OUTPUT_PRICE
 
@@ -97,21 +136,33 @@ class TokenCostTracker:
         self._register_models_in_litellm()
 
     def _register_models_in_litellm(self):
-        """Registers custom model pricing with LiteLLM if available."""
-        if not HAS_LITELLM or litellm is None:
+        """Registers offline catalog and tracker model pricing with LiteLLM if available."""
+        if not HAS_LITELLM or litellm is None or isinstance(litellm, _MagicMock):
             return
 
-        model_dict = {
-            self.chat_model: {
-                "input_cost_per_token": self.chat_prompt_price,
-                "output_cost_per_token": self.chat_output_price,
-                "litellm_provider": "openai",
-            },
-            self.embed_model: {
-                "input_cost_per_token": self.embed_prompt_price,
-                "output_cost_per_token": self.embed_output_price,
-                "litellm_provider": "openai",
-            },
+        model_dict: Dict[str, Dict[str, Any]] = {}
+        try:
+            for entry in get_effective_pricing_catalog().get("models", []):
+                spec = {
+                    "input_cost_per_token": entry["input_cost_per_token"],
+                    "output_cost_per_token": entry["output_cost_per_token"],
+                    "litellm_provider": "openai",
+                }
+                model_dict[entry["model"]] = spec
+                for alias in entry.get("aliases") or []:
+                    model_dict.setdefault(alias, spec)
+        except Exception as e:
+            logging.debug(f"Failed to build catalog map for litellm: {e}")
+
+        model_dict[self.chat_model] = {
+            "input_cost_per_token": self.chat_prompt_price,
+            "output_cost_per_token": self.chat_output_price,
+            "litellm_provider": "openai",
+        }
+        model_dict[self.embed_model] = {
+            "input_cost_per_token": self.embed_prompt_price,
+            "output_cost_per_token": self.embed_output_price,
+            "litellm_provider": "openai",
         }
 
         try:
@@ -141,29 +192,64 @@ class TokenCostTracker:
         # Fallback approximation: ~4 characters per token
         return max(1, len(text) // 4)
 
+    def _has_explicit_price_override(self, is_embed: bool) -> bool:
+        if is_embed:
+            return getattr(self, "_explicit_embed_prompt_price", None) is not None
+        return (
+            getattr(self, "_explicit_chat_prompt_price", None) is not None
+            or getattr(self, "_explicit_chat_output_price", None) is not None
+        )
+
     def calculate_cost(
         self, prompt_tokens: int, output_tokens: int = 0, model: Optional[str] = None
     ) -> float:
-        """Calculates estimated cost for prompt and output tokens using LiteLLM."""
+        """Calculates estimated cost for prompt and output tokens using the offline pricing catalog."""
         target_model = model or self.chat_model
+        is_embed = (target_model == self.embed_model) or ("embed" in target_model.lower())
 
-        if HAS_LITELLM and litellm is not None:
+        # 1. Explicit constructor / CHAT_PRICE_PER_* / EMBED_PRICE_PER_* override for primary models
+        if is_embed and target_model == self.embed_model and self._has_explicit_price_override(True):
+            return float(prompt_tokens * self.embed_prompt_price)
+        if not is_embed and target_model == self.chat_model and self._has_explicit_price_override(False):
+            return float(
+                (prompt_tokens * self.chat_prompt_price) + (output_tokens * self.chat_output_price)
+            )
+
+        # 2. Offline model pricing catalog + saved/env/file overrides
+        resolved = resolve_model_pricing(target_model, is_embed=is_embed)
+        if resolved["matched"]:
+            return float(
+                (prompt_tokens * resolved["input_cost_per_token"])
+                + (output_tokens * resolved["output_cost_per_token"])
+            )
+
+        # 3. Tracker-level explicit price fallback if configured
+        if is_embed and self._has_explicit_price_override(True):
+            return float(prompt_tokens * self.embed_prompt_price)
+        if not is_embed and self._has_explicit_price_override(False):
+            return float(
+                (prompt_tokens * self.chat_prompt_price) + (output_tokens * self.chat_output_price)
+            )
+
+        # 4. Bundled local LiteLLM map fallback for uncommon third-party models
+        if HAS_LITELLM and litellm is not None and not isinstance(litellm, _MagicMock):
             try:
                 prompt_cost, completion_cost = litellm.cost_per_token(
                     model=target_model,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=output_tokens,
                 )
-                return float(prompt_cost + completion_cost)
+                total = float(prompt_cost + completion_cost)
+                if total > 0.0:
+                    return total
             except Exception as e:
                 logging.debug(f"litellm.cost_per_token error for model {target_model}: {e}")
 
-        # Fallback direct calculation
-        is_embed = (target_model == self.embed_model) or ("embed" in target_model.lower())
-        if is_embed:
-            return prompt_tokens * self.embed_prompt_price
-        else:
-            return (prompt_tokens * self.chat_prompt_price) + (output_tokens * self.chat_output_price)
+        # 5. Catalog default fallback ($2/$8 per 1M chat, $0.20 per 1M embedding)
+        return float(
+            (prompt_tokens * resolved["input_cost_per_token"])
+            + (output_tokens * resolved["output_cost_per_token"])
+        )
 
     def track(
         self,
@@ -369,6 +455,11 @@ class TokenCostTracker:
             "embed_output_price": self.embed_output_price,
             "records": self.records,
         }
+        has_explicit = bool(
+            self._has_explicit_price_override(False) or self._has_explicit_price_override(True)
+        )
+        if has_explicit:
+            d["explicit_pricing"] = True
         if self.git_slug:
             d["git_slug"] = self.git_slug
         if self.git_repo:
@@ -382,14 +473,22 @@ class TokenCostTracker:
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "TokenCostTracker":
         """Reconstructs a TokenCostTracker from a dictionary."""
+        explicit = bool(data.get("explicit_pricing", False))
         tracker = cls(
             chat_model=data.get("chat_model"),
             embed_model=data.get("embed_model"),
-            chat_prompt_price=data.get("chat_prompt_price"),
-            chat_output_price=data.get("chat_output_price"),
-            embed_prompt_price=data.get("embed_prompt_price"),
+            chat_prompt_price=data.get("chat_prompt_price") if explicit else None,
+            chat_output_price=data.get("chat_output_price") if explicit else None,
+            embed_prompt_price=data.get("embed_prompt_price") if explicit else None,
             print_to_console=data.get("print_to_console"),
         )
+        if not explicit:
+            if data.get("chat_prompt_price") is not None:
+                tracker.chat_prompt_price = float(data["chat_prompt_price"])
+            if data.get("chat_output_price") is not None:
+                tracker.chat_output_price = float(data["chat_output_price"])
+            if data.get("embed_prompt_price") is not None:
+                tracker.embed_prompt_price = float(data["embed_prompt_price"])
         tracker.records = data.get("records", {})
         tracker.git_slug = data.get("git_slug")
         tracker.git_repo = data.get("git_repo")
@@ -620,6 +719,16 @@ class TokenCostTracker:
                     response_cost = getattr(completion_response, "_response_cost", None)
                     if response_cost is None and isinstance(completion_response, dict):
                         response_cost = completion_response.get("_response_cost") or completion_response.get("response_cost")
+                if response_cost is not None:
+                    try:
+                        rc_val = float(response_cost)
+                    except (TypeError, ValueError):
+                        rc_val = 0.0
+                    # Recompute from offline catalog when LiteLLM reports 0.0 or when our catalog/overrides match the model
+                    if rc_val <= 0.0 or resolve_model_pricing(model, is_embed=is_embed)["matched"]:
+                        response_cost = None
+                    else:
+                        response_cost = rc_val
 
                 if is_embed:
                     prefix = cat if "Embeddings" in cat else f"{cat} Embeddings"

@@ -47,6 +47,9 @@ To prevent external network access at runtime, the `cl100k_base.tiktoken` file i
 For complete build instructions and hashing details, see:
 👉 **[resources/images/README.md](resources/images/README.md#offline--disconnected-support-tiktoken-cache)**
 
+### Offline Model Token Pricing Catalog & Live Overrides
+To avoid external pricing lookups at runtime while providing accurate per-model cost estimates across commercial, open-weight/vLLM, and embedding models, AUGUR bakes a curated pricing catalog directly into [`workflows/examples/code_understanding/assets/pricing/model_pricing.json`](workflows/examples/code_understanding/assets/pricing/model_pricing.json) (resolved by [`utils/model_pricing.py`](workflows/examples/code_understanding/utils/model_pricing.py)). Operators can add custom air-gapped models or override rates offline via the **Model Pricing** tab in the Console UI (`/api/v2/model-pricing`, persisted to MLflow global enrichments or local disk), `MODEL_PRICING_FILE`, or `MODEL_PRICING_OVERRIDES`.
+
 ## Quickstart & Usage
 
 ### Running Locally

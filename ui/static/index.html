@@ -849,6 +849,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           Runs
         </button>
+        <button type="button" class="cu-nav-item" data-tab="pricing">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+          Model Pricing
+        </button>
       </nav>
     </aside>
     <main class="cu-main">
@@ -925,6 +929,39 @@
         </div>
         <div class="cu-report-viewer-body">
           <div id="report-viewer-content" class="cu-md"></div>
+        </div>
+      </section>
+      <section id="tab-pricing" class="cu-card hidden">
+        <div class="cu-breadcrumb-row"><nav aria-label="Breadcrumb"><ol class="cu-breadcrumb"><li><a href="#" data-tab="repos">Code Understanding</a></li><li>Model Pricing</li></ol></nav><button type="button" class="cu-btn-icon cu-refresh-btn" title="Refresh" aria-label="Refresh" style="color:var(--cu-red);border-color:var(--cu-red);padding:0.2rem"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg></button></div>
+        <h2>Model Pricing</h2>
+        <p class="cu-muted">
+          Offline per-token cost catalog (USD per 1M tokens) used across Data Generation, Indexing, Analysis, and Evaluation.<br/>
+          Add custom air-gapped models or override built-in rates; changes persist locally or in MLflow enrichments without internet access.
+        </p>
+        <div class="cu-pipeline-row">
+          <input class="cu-field" id="pricing-search" type="search" placeholder="Filter by model, provider, or alias…" aria-label="Filter models" style="flex:1 1 14rem;max-width:22rem" />
+          <select class="cu-field" id="pricing-category" aria-label="Filter by model type" style="flex:0 0 auto;width:auto;min-width:10.5rem">
+            <option value="all">All types</option>
+            <option value="chat">Chat / Reasoning</option>
+            <option value="embedding">Embedding</option>
+          </select>
+          <button type="button" class="cu-btn cu-btn-secondary" id="open-add-pricing"><svg class="cu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>Add / Override Model</button>
+        </div>
+        <div id="pricing-defaults-note" class="cu-muted" style="font-size:0.8rem;margin-bottom:0.65rem"></div>
+        <div class="cu-repo-list" style="max-height:none;overflow-x:auto">
+          <table class="cu-run-table">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Type</th>
+                <th>Input ($ / 1M)</th>
+                <th>Output ($ / 1M)</th>
+                <th>Source</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="pricing-list"></tbody>
+          </table>
         </div>
       </section>
     </main>
@@ -1039,6 +1076,50 @@
       <div class="cu-modal-footer">
         <button type="button" class="cu-btn cu-btn-link" id="delete-run-cancel">Cancel</button>
         <button type="button" class="cu-btn cu-btn-primary" id="delete-run-confirm">Delete</button>
+      </div>
+    </div>
+  </div>
+  <div id="pricing-modal" class="cu-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pricing-modal-title">
+    <div class="cu-modal" style="width:min(30rem, 92vw)">
+      <div class="cu-modal-header">
+        <h3 id="pricing-modal-title">Add / Override Model Pricing</h3>
+        <button type="button" class="cu-modal-close" id="pricing-close" aria-label="Close">&#x2715;</button>
+      </div>
+      <div class="cu-modal-body">
+        <div id="pricing-error" class="cu-note hidden"></div>
+        <div class="cu-form-group">
+          <label class="cu-form-label" for="pricing-model-id">Model ID <span class="cu-required">*</span></label>
+          <input class="cu-field" id="pricing-model-id" placeholder="e.g. openai/gpt-oss-120b or RedHatAI/granite-3.3-8b-instruct" autocomplete="off" />
+        </div>
+        <div class="cu-form-group">
+          <label class="cu-form-label" for="pricing-provider">Provider / Family</label>
+          <input class="cu-field" id="pricing-provider" placeholder="e.g. OpenAI, IBM Granite, Internal vLLM" autocomplete="off" />
+        </div>
+        <div class="cu-form-group">
+          <label class="cu-form-label" for="pricing-type">Model Type</label>
+          <select class="cu-field" id="pricing-type">
+            <option value="chat">Chat / Reasoning</option>
+            <option value="embedding">Embedding</option>
+          </select>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem">
+          <div class="cu-form-group">
+            <label class="cu-form-label" for="pricing-input">Input ($ / 1M) <span class="cu-required">*</span></label>
+            <input class="cu-field" id="pricing-input" type="number" min="0" step="any" placeholder="0.15" />
+          </div>
+          <div class="cu-form-group">
+            <label class="cu-form-label" for="pricing-output">Output ($ / 1M) <span class="cu-required">*</span></label>
+            <input class="cu-field" id="pricing-output" type="number" min="0" step="any" placeholder="0.60" />
+          </div>
+        </div>
+        <div class="cu-form-group">
+          <label class="cu-form-label" for="pricing-aliases">Aliases (comma-separated, optional)</label>
+          <input class="cu-field" id="pricing-aliases" placeholder="e.g. gpt-oss-120b, local-oss" autocomplete="off" />
+        </div>
+      </div>
+      <div class="cu-modal-footer">
+        <button type="button" class="cu-btn cu-btn-link" id="pricing-cancel">Cancel</button>
+        <button type="button" class="cu-btn cu-btn-secondary" id="pricing-save">Save pricing</button>
       </div>
     </div>
   </div>

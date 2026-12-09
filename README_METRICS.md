@@ -67,10 +67,10 @@ To understand how the new telemetry integrates into the codebase, here is a summ
 * **Core Class**: `TokenCostTracker`
 * **Key Features**:
   * **Singleton Pattern**: Managed via `TokenCostTracker.get_instance()` and `reset_instance()`.
-  * **Configurable Pricing**: Reads pricing dynamically from environment variables:
-    * `CHAT_PRICE_PER_PROMPT_TOKEN` (default: `$0.000002` = $2.00 / 1M tokens)
-    * `CHAT_PRICE_PER_OUTPUT_TOKEN` (default: `$0.000008` = $8.00 / 1M tokens)
-    * `EMBED_PRICE_PER_PROMPT_TOKEN` (default: `$0.0000002` = $0.20 / 1M tokens)
+  * **Offline Model Pricing Catalog & Layered Overrides**:
+    * Baked-in catalog at [`workflows/examples/code_understanding/assets/pricing/model_pricing.json`](workflows/examples/code_understanding/assets/pricing/model_pricing.json) and resolver at [`workflows/examples/code_understanding/utils/model_pricing.py`](workflows/examples/code_understanding/utils/model_pricing.py) covering 50+ popular OpenAI, Anthropic, Google Gemini, Meta Llama, Alibaba Qwen, DeepSeek, Mistral, IBM Granite, and embedding models in USD per 1M tokens.
+    * Normalizes runtime/vLLM prefixes (`openai/`, `hosted_vllm/`, `/mnt/models/`, `RedHatAI/`) and quantization/date suffixes (`-FP8-dynamic`, `-quantized.w8a8`, `-YYYYMMDD`) automatically across multi-model runs (`GRAPHRAG_LLM_ID`, `EMBED_LLM_ID`, `JUDGE_LLM_ID`, `GROUND_TRUTH_LLM_ID`).
+    * Precedence order: explicit constructor args / `CHAT_PRICE_PER_*` & `EMBED_PRICE_PER_*` env vars → `MODEL_PRICING_OVERRIDES` JSON env var → `MODEL_PRICING_FILE` JSON file → Console UI / `/api/v2/model-pricing` overrides (persisted in MLflow global enrichments or local override file) → baked-in catalog → fallback defaults (`$2.00 / $8.00` per 1M chat, `$0.20` per 1M embedding).
   * **Automated Live Interception**:
     * **LiteLLM Callback Handler**: Intercepts `litellm.success_callback` to record tokens, response cost, and latency in real time.
     * **Direct OpenAI Client Monkey-Patching**: Transparently patches `AsyncCompletions.create`, `Completions.create`, `AsyncEmbeddings.create`, and `Embeddings.create` to capture calls made by third-party libraries (e.g. GraphRAG) that bypass LiteLLM.
@@ -411,9 +411,11 @@ Add unit tests in `workflows/examples/code_understanding/tests/`:
 
 | Variable | Default Value | Description |
 | :--- | :--- | :--- |
-| `CHAT_PRICE_PER_PROMPT_TOKEN` | `0.000002` | USD cost per input prompt token for chat LLMs ($2.00 / 1M). |
-| `CHAT_PRICE_PER_OUTPUT_TOKEN` | `0.000008` | USD cost per completion/output token for chat LLMs ($8.00 / 1M). |
-| `EMBED_PRICE_PER_PROMPT_TOKEN` | `0.0000002` | USD cost per input token for embedding models ($0.20 / 1M). |
+| `MODEL_PRICING_OVERRIDES` | *None* | JSON map overriding or adding per-model pricing in USD per 1M tokens (`input_per_1m`, `output_per_1m`). |
+| `MODEL_PRICING_FILE` | *None* | Path to a local JSON file containing custom/override model pricing entries. |
+| `CHAT_PRICE_PER_PROMPT_TOKEN` | *Catalog* (`0.000002` fallback) | Optional explicit USD cost per input prompt token override for primary chat LLM. |
+| `CHAT_PRICE_PER_OUTPUT_TOKEN` | *Catalog* (`0.000008` fallback) | Optional explicit USD cost per completion/output token override for primary chat LLM. |
+| `EMBED_PRICE_PER_PROMPT_TOKEN` | *Catalog* (`0.0000002` fallback) | Optional explicit USD cost per input token override for primary embedding model. |
 | `TOKEN_TRACKER_PRINT_CONSOLE` | `true` | When `true`, prints a live log to stdout on every LLM call. |
 | `CUSTOM_TELEMETRY` | `basic` | Set to `mlflow` to enable MLflow autologging and telemetry callbacks. |
 | `CUSTOM_EVALUATOR` | `basic` | Set to `mlflow` to enable MLflow GenAI evaluation metrics. |

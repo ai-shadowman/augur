@@ -1,0 +1,480 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-09",
+  "defaults": {
+    "chat": {
+      "input_per_1m": 2.0,
+      "output_per_1m": 8.0
+    },
+    "embedding": {
+      "input_per_1m": 0.2,
+      "output_per_1m": 0.0
+    }
+  },
+  "models": {
+    "openai/gpt-oss-120b": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 0.15,
+      "output_per_1m": 0.6,
+      "aliases": ["gpt-oss-120b"]
+    },
+    "openai/gpt-oss-20b": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 0.05,
+      "output_per_1m": 0.2,
+      "aliases": ["gpt-oss-20b"]
+    },
+    "gpt-5": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 1.25,
+      "output_per_1m": 10.0,
+      "aliases": ["gpt-5-chat-latest"]
+    },
+    "gpt-5.2": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 1.75,
+      "output_per_1m": 14.0,
+      "aliases": ["gpt-5.3-codex", "gpt-5-codex"]
+    },
+    "gpt-5-mini": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 0.25,
+      "output_per_1m": 2.0,
+      "aliases": []
+    },
+    "gpt-5-nano": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 0.05,
+      "output_per_1m": 0.4,
+      "aliases": []
+    },
+    "gpt-4.1": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 2.0,
+      "output_per_1m": 8.0,
+      "aliases": []
+    },
+    "gpt-4.1-mini": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 0.4,
+      "output_per_1m": 1.6,
+      "aliases": []
+    },
+    "gpt-4.1-nano": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.4,
+      "aliases": []
+    },
+    "gpt-4o": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 2.5,
+      "output_per_1m": 10.0,
+      "aliases": ["chatgpt-4o-latest"]
+    },
+    "gpt-4o-mini": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 0.15,
+      "output_per_1m": 0.6,
+      "aliases": []
+    },
+    "o3": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 2.0,
+      "output_per_1m": 8.0,
+      "aliases": []
+    },
+    "o3-mini": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 1.1,
+      "output_per_1m": 4.4,
+      "aliases": []
+    },
+    "o4-mini": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 1.1,
+      "output_per_1m": 4.4,
+      "aliases": []
+    },
+    "o1": {
+      "provider": "OpenAI",
+      "category": "chat",
+      "input_per_1m": 15.0,
+      "output_per_1m": 60.0,
+      "aliases": []
+    },
+    "claude-opus-4-6": {
+      "provider": "Anthropic",
+      "category": "chat",
+      "input_per_1m": 5.0,
+      "output_per_1m": 25.0,
+      "aliases": ["claude-opus-4-5", "claude-opus-4.6", "claude-opus-4.5", "claude-4-6-opus"]
+    },
+    "claude-sonnet-4-6": {
+      "provider": "Anthropic",
+      "category": "chat",
+      "input_per_1m": 3.0,
+      "output_per_1m": 15.0,
+      "aliases": [
+        "claude-sonnet-4-5",
+        "claude-sonnet-4-0",
+        "claude-sonnet-4",
+        "claude-sonnet-4.6",
+        "claude-sonnet-4.5",
+        "claude-3-7-sonnet",
+        "claude-3-7-sonnet-latest",
+        "claude-3-5-sonnet",
+        "claude-3-5-sonnet-latest"
+      ]
+    },
+    "claude-haiku-4-5": {
+      "provider": "Anthropic",
+      "category": "chat",
+      "input_per_1m": 1.0,
+      "output_per_1m": 5.0,
+      "aliases": ["claude-haiku-4.5", "claude-3-5-haiku", "claude-3-5-haiku-latest"]
+    },
+    "claude-opus-4-1": {
+      "provider": "Anthropic",
+      "category": "chat",
+      "input_per_1m": 15.0,
+      "output_per_1m": 75.0,
+      "aliases": ["claude-opus-4-0", "claude-3-opus"]
+    },
+    "gemini-3.1-pro": {
+      "provider": "Google",
+      "category": "chat",
+      "input_per_1m": 2.0,
+      "output_per_1m": 12.0,
+      "aliases": ["gemini-3.1-pro-preview", "gemini-3-pro", "gemini-3-pro-preview"]
+    },
+    "gemini-3-flash": {
+      "provider": "Google",
+      "category": "chat",
+      "input_per_1m": 0.5,
+      "output_per_1m": 3.0,
+      "aliases": ["gemini-3-flash-preview", "gemini-3.8-flash"]
+    },
+    "gemini-2.5-pro": {
+      "provider": "Google",
+      "category": "chat",
+      "input_per_1m": 1.25,
+      "output_per_1m": 10.0,
+      "aliases": ["gemini-2.5-pro-preview"]
+    },
+    "gemini-2.5-flash": {
+      "provider": "Google",
+      "category": "chat",
+      "input_per_1m": 0.3,
+      "output_per_1m": 2.5,
+      "aliases": ["gemini-2.5-flash-preview"]
+    },
+    "gemini-2.5-flash-lite": {
+      "provider": "Google",
+      "category": "chat",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.4,
+      "aliases": ["gemini-2.0-flash", "gemini-2.0-flash-lite"]
+    },
+    "meta-llama/Llama-4-Maverick-17B-128E-Instruct": {
+      "provider": "Meta",
+      "category": "chat",
+      "input_per_1m": 0.2,
+      "output_per_1m": 0.6,
+      "aliases": ["llama-4-maverick-17b-128e-instruct", "llama-4-maverick"]
+    },
+    "meta-llama/Llama-4-Scout-17B-16E-Instruct": {
+      "provider": "Meta",
+      "category": "chat",
+      "input_per_1m": 0.08,
+      "output_per_1m": 0.3,
+      "aliases": ["llama-4-scout-17b-16e-instruct", "llama-4-scout"]
+    },
+    "meta-llama/Llama-3.3-70B-Instruct": {
+      "provider": "Meta",
+      "category": "chat",
+      "input_per_1m": 0.23,
+      "output_per_1m": 0.4,
+      "aliases": ["llama-3.3-70b-instruct", "llama-3.3-70b", "llama3.3-70b"]
+    },
+    "meta-llama/Llama-3.1-405B-Instruct": {
+      "provider": "Meta",
+      "category": "chat",
+      "input_per_1m": 0.8,
+      "output_per_1m": 0.8,
+      "aliases": ["llama-3.1-405b-instruct", "llama-3.1-405b"]
+    },
+    "meta-llama/Llama-3.1-70B-Instruct": {
+      "provider": "Meta",
+      "category": "chat",
+      "input_per_1m": 0.23,
+      "output_per_1m": 0.4,
+      "aliases": ["llama-3.1-70b-instruct", "llama-3.1-70b"]
+    },
+    "meta-llama/Llama-3.1-8B-Instruct": {
+      "provider": "Meta",
+      "category": "chat",
+      "input_per_1m": 0.05,
+      "output_per_1m": 0.08,
+      "aliases": ["llama-3.1-8b-instruct", "llama-3.1-8b", "llama-3.2-3b-instruct"]
+    },
+    "Qwen/Qwen3-235B-A22B": {
+      "provider": "Alibaba Qwen",
+      "category": "chat",
+      "input_per_1m": 0.22,
+      "output_per_1m": 0.88,
+      "aliases": ["qwen3-235b-a22b", "qwen3-235b-a22b-instruct", "qwen3-max"]
+    },
+    "Qwen/Qwen3-Coder-480B-A35B-Instruct": {
+      "provider": "Alibaba Qwen",
+      "category": "chat",
+      "input_per_1m": 0.3,
+      "output_per_1m": 1.2,
+      "aliases": ["qwen3-coder-480b-a35b-instruct", "qwen3-coder"]
+    },
+    "Qwen/Qwen3-32B": {
+      "provider": "Alibaba Qwen",
+      "category": "chat",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.3,
+      "aliases": ["qwen3-32b", "qwen3-30b-a3b", "qwen3-30b-a3b-instruct"]
+    },
+    "Qwen/Qwen3-8B": {
+      "provider": "Alibaba Qwen",
+      "category": "chat",
+      "input_per_1m": 0.05,
+      "output_per_1m": 0.15,
+      "aliases": ["qwen3-8b", "qwen3-14b"]
+    },
+    "Qwen/Qwen2.5-Coder-32B-Instruct": {
+      "provider": "Alibaba Qwen",
+      "category": "chat",
+      "input_per_1m": 0.12,
+      "output_per_1m": 0.2,
+      "aliases": ["qwen2.5-coder-32b-instruct", "qwen2.5-coder-32b", "qwen2.5-72b-instruct"]
+    },
+    "Qwen/Qwen2.5-Coder-7B-Instruct": {
+      "provider": "Alibaba Qwen",
+      "category": "chat",
+      "input_per_1m": 0.05,
+      "output_per_1m": 0.1,
+      "aliases": ["qwen2.5-coder-7b-instruct", "qwen2.5-7b-instruct"]
+    },
+    "deepseek-ai/DeepSeek-V3": {
+      "provider": "DeepSeek",
+      "category": "chat",
+      "input_per_1m": 0.27,
+      "output_per_1m": 1.1,
+      "aliases": ["deepseek-chat", "deepseek-v3", "deepseek-v3.2"]
+    },
+    "deepseek-ai/DeepSeek-R1": {
+      "provider": "DeepSeek",
+      "category": "chat",
+      "input_per_1m": 0.55,
+      "output_per_1m": 2.19,
+      "aliases": ["deepseek-reasoner", "deepseek-r1"]
+    },
+    "deepseek-ai/DeepSeek-R1-Distill-Llama-70B": {
+      "provider": "DeepSeek",
+      "category": "chat",
+      "input_per_1m": 0.23,
+      "output_per_1m": 0.69,
+      "aliases": ["deepseek-r1-distill-llama-70b", "deepseek-r1-distill-qwen-32b"]
+    },
+    "mistralai/Mistral-Large-Instruct": {
+      "provider": "Mistral",
+      "category": "chat",
+      "input_per_1m": 0.5,
+      "output_per_1m": 1.5,
+      "aliases": ["mistral-large-latest", "mistral-large"]
+    },
+    "mistralai/Mistral-Small-3.1-24B-Instruct": {
+      "provider": "Mistral",
+      "category": "chat",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.3,
+      "aliases": ["mistral-small-3.1-24b-instruct", "mistral-small-latest", "mistral-small", "mistral-7b-instruct", "mistral-7b-chat"]
+    },
+    "mistralai/Codestral-22B-v0.1": {
+      "provider": "Mistral",
+      "category": "chat",
+      "input_per_1m": 0.3,
+      "output_per_1m": 0.9,
+      "aliases": ["codestral-latest", "codestral", "codestral-22b-v0.1", "devstral-small"]
+    },
+    "mistralai/Mixtral-8x22B-Instruct-v0.1": {
+      "provider": "Mistral",
+      "category": "chat",
+      "input_per_1m": 0.65,
+      "output_per_1m": 0.65,
+      "aliases": ["mixtral-8x22b-instruct-v0.1", "mixtral-8x22b", "mixtral-8x7b-instruct"]
+    },
+    "ibm-granite/granite-3.3-8b-instruct": {
+      "provider": "IBM Granite",
+      "category": "chat",
+      "input_per_1m": 0.06,
+      "output_per_1m": 0.25,
+      "aliases": [
+        "granite-3.3-8b-instruct",
+        "granite-3.2-8b-instruct",
+        "granite-3.1-8b-instruct",
+        "granite-4.0-small",
+        "granite-4.2-8b"
+      ]
+    },
+    "ibm-granite/granite-3.1-2b-instruct": {
+      "provider": "IBM Granite",
+      "category": "chat",
+      "input_per_1m": 0.03,
+      "output_per_1m": 0.12,
+      "aliases": ["granite-3.1-2b-instruct", "granite-3.3-2b-instruct"]
+    },
+    "ibm-granite/granite-code-34b-instruct": {
+      "provider": "IBM Granite",
+      "category": "chat",
+      "input_per_1m": 0.15,
+      "output_per_1m": 0.3,
+      "aliases": ["granite-code-34b-instruct", "granite-code-34b", "granite-code-20b", "granite-code-8b"]
+    },
+    "amazon/nova-pro-v1:0": {
+      "provider": "Amazon",
+      "category": "chat",
+      "input_per_1m": 0.8,
+      "output_per_1m": 3.2,
+      "aliases": ["nova-pro-v1:0", "nova-pro", "us.amazon.nova-pro-v1:0"]
+    },
+    "amazon/nova-lite-v1:0": {
+      "provider": "Amazon",
+      "category": "chat",
+      "input_per_1m": 0.06,
+      "output_per_1m": 0.24,
+      "aliases": ["nova-lite-v1:0", "nova-lite", "us.amazon.nova-lite-v1:0"]
+    },
+    "cohere/command-a-03-2025": {
+      "provider": "Cohere",
+      "category": "chat",
+      "input_per_1m": 2.5,
+      "output_per_1m": 10.0,
+      "aliases": ["command-a-03-2025", "command-a", "command-r-plus"]
+    },
+    "xai/grok-4": {
+      "provider": "xAI",
+      "category": "chat",
+      "input_per_1m": 3.0,
+      "output_per_1m": 15.0,
+      "aliases": ["grok-4", "grok-3"]
+    },
+    "xai/grok-3-mini": {
+      "provider": "xAI",
+      "category": "chat",
+      "input_per_1m": 0.3,
+      "output_per_1m": 0.5,
+      "aliases": ["grok-3-mini"]
+    },
+    "intfloat/e5-mistral-7b-instruct": {
+      "provider": "Open-Weight Embedding",
+      "category": "embedding",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.0,
+      "aliases": ["e5-mistral-7b-instruct", "e5-mistral"]
+    },
+    "text-embedding-3-small": {
+      "provider": "OpenAI",
+      "category": "embedding",
+      "input_per_1m": 0.02,
+      "output_per_1m": 0.0,
+      "aliases": []
+    },
+    "text-embedding-3-large": {
+      "provider": "OpenAI",
+      "category": "embedding",
+      "input_per_1m": 0.13,
+      "output_per_1m": 0.0,
+      "aliases": []
+    },
+    "text-embedding-ada-002": {
+      "provider": "OpenAI",
+      "category": "embedding",
+      "input_per_1m": 0.1,
+      "output_per_1m": 0.0,
+      "aliases": []
+    },
+    "gemini-embedding-001": {
+      "provider": "Google",
+      "category": "embedding",
+      "input_per_1m": 0.15,
+      "output_per_1m": 0.0,
+      "aliases": ["text-embedding-004"]
+    },
+    "BAAI/bge-m3": {
+      "provider": "BAAI",
+      "category": "embedding",
+      "input_per_1m": 0.02,
+      "output_per_1m": 0.0,
+      "aliases": ["bge-m3"]
+    },
+    "BAAI/bge-large-en-v1.5": {
+      "provider": "BAAI",
+      "category": "embedding",
+      "input_per_1m": 0.02,
+      "output_per_1m": 0.0,
+      "aliases": ["bge-large-en-v1.5", "bge-base-en-v1.5", "bge-small-en-v1.5"]
+    },
+    "nomic-ai/nomic-embed-text-v1.5": {
+      "provider": "Nomic",
+      "category": "embedding",
+      "input_per_1m": 0.01,
+      "output_per_1m": 0.0,
+      "aliases": ["nomic-embed-text-v1.5", "nomic-embed-text"]
+    },
+    "intfloat/multilingual-e5-large": {
+      "provider": "Open-Weight Embedding",
+      "category": "embedding",
+      "input_per_1m": 0.02,
+      "output_per_1m": 0.0,
+      "aliases": ["multilingual-e5-large", "multilingual-e5-large-instruct", "e5-large-v2"]
+    },
+    "ibm-granite/granite-embedding-278m-multilingual": {
+      "provider": "IBM Granite",
+      "category": "embedding",
+      "input_per_1m": 0.02,
+      "output_per_1m": 0.0,
+      "aliases": ["granite-embedding-278m-multilingual", "granite-embedding-125m-english"]
+    },
+    "cohere/embed-v4.0": {
+      "provider": "Cohere",
+      "category": "embedding",
+      "input_per_1m": 0.12,
+      "output_per_1m": 0.0,
+      "aliases": ["embed-v4.0", "embed-english-v3.0", "embed-multilingual-v3.0"]
+    },
+    "voyage-3-large": {
+      "provider": "Voyage AI",
+      "category": "embedding",
+      "input_per_1m": 0.18,
+      "output_per_1m": 0.0,
+      "aliases": ["voyage-code-3"]
+    },
+    "voyage-3": {
+      "provider": "Voyage AI",
+      "category": "embedding",
+      "input_per_1m": 0.06,
+      "output_per_1m": 0.0,
+      "aliases": ["voyage-3.5"]
+    }
+  }
+}

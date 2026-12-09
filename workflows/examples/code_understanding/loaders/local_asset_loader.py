@@ -151,6 +151,46 @@ class LocalAssetLoader(AssetLoader):
 
         return _remove_from_repo_catalog(self.load_catalog_repos() or [], git_repo, git_branch)
 
+    def _local_pricing_overrides_path(self) -> str:
+        override_store = os.getenv("MODEL_PRICING_OVERRIDES_STORE", "").strip()
+        if override_store:
+            return override_store
+        return os.path.join(self.asset_base_uri, "pricing", "model_pricing_overrides.json")
+
+    def load_model_pricing_overrides(self) -> dict:
+        """Loads persisted user model pricing overrides from local disk if present."""
+        path = self._local_pricing_overrides_path()
+        if not os.path.isfile(path):
+            return {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            logging.warning(f"Failed to read local model pricing overrides at {path}: {e}")
+            return {}
+
+    def _write_local_pricing_overrides(self, payload: dict) -> dict:
+        path = self._local_pricing_overrides_path()
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        return payload
+
+    def save_model_pricing_override(self, model_id: str, entry: dict) -> dict:
+        from utils.model_pricing import mutate_overrides_payload
+
+        updated = mutate_overrides_payload(self.load_model_pricing_overrides(), model_id, entry)
+        return self._write_local_pricing_overrides(updated)
+
+    def delete_model_pricing_override(self, model_id: str) -> dict:
+        from utils.model_pricing import mutate_overrides_payload
+
+        updated = mutate_overrides_payload(self.load_model_pricing_overrides(), model_id, None)
+        return self._write_local_pricing_overrides(updated)
+
     def num_prompts(self, prompt_prefix: str) -> int:
         """Returns the number of .txt files directly under the prefixed prompts directory."""
         prompt_dir = os.path.join(self._PROMPTS_DIR, prompt_prefix)

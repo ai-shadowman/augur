@@ -23,6 +23,7 @@ The console consists of two components that work together:
   * **Analysis Evaluation tab**: Displays per-metric judge averages (`1–5`), pass rates (`>= 3` and `>= 4`), and an interactive, sortable CSV table highlighting failing rows.
 * **Re-run Workflows**: Re-run a completed pipeline either **from scratch** (full Data Generation + Indexing + Analysis) or **report only** (re-runs Analysis against the existing GraphRAG index).
 * **Interactive Code Chat**: Slide-out chat panel (`POST /api/v2/queries`) that queries any single-repo or multi-repo GraphRAG knowledge graph in MLflow and caches downloaded indexes locally per pod for fast follow-up questions.
+* **Offline Model Token Pricing Management**: Dedicated **Model Pricing** tab (`GET`/`POST`/`DELETE /api/v2/model-pricing`) displaying baked-in per-1M token costs across commercial, open-weight/vLLM, and embedding models, with live support for adding custom air-gapped models, overriding built-in rates, and resetting overrides (persisted in MLflow global enrichments or local disk with zero internet access).
 * **Multi-Namespace Switching & Light/Dark Theme**: Switch between OpenShift namespaces (`KFP_NAMESPACE`) from the top toolbar and toggle light/dark mode.
 * **Disconnected / Air-Gapped Ready**: Vendor assets (`mermaid.min.js`, `gridjs`) and the offline `tiktoken` cache (`cl100k_base.tiktoken`) are baked into the container image with `UV_OFFLINE=1` and `PIP_NO_INDEX=1`.
 

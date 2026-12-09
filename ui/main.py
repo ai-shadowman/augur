@@ -49,6 +49,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 from starlette.middleware.base import BaseHTTPMiddleware  # noqa: E402
 
+from api.model_pricing import router as model_pricing_router  # noqa: E402
 from api.pipelines import router as pipelines_router  # noqa: E402
 from api.queries import router as queries_router  # noqa: E402
 from api.repositories import router as repositories_router  # noqa: E402
@@ -203,6 +204,7 @@ app.add_middleware(
 app.include_router(pipelines_router)
 app.include_router(queries_router)
 app.include_router(repositories_router)
+app.include_router(model_pricing_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
