@@ -84,12 +84,16 @@ class TokenCostTracker:
         run_id: Optional[str] = None,
         only_current_run: bool = True,
         print_to_console: Optional[bool] = None,
+        namespace: Optional[str] = None,
+        workspace: Optional[str] = None,
     ):
         if print_to_console is not None:
             self.print_to_console = print_to_console
         else:
             self.print_to_console = os.getenv("TOKEN_TRACKER_PRINT_CONSOLE", "true").lower() in ("true", "1", "yes")
 
+        self.namespace: Optional[str] = namespace
+        self.workspace: Optional[str] = workspace
         self.chat_model = chat_model or os.getenv("GRAPHRAG_LLM_ID", "openai/gpt-oss-120b")
         self.embed_model = embed_model or os.getenv("EMBED_LLM_ID", "e5-mistral-7b-instruct")
 
@@ -121,8 +125,12 @@ class TokenCostTracker:
             )
         )
 
-        chat_resolved = resolve_model_pricing(self.chat_model, is_embed=False)
-        embed_resolved = resolve_model_pricing(self.embed_model, is_embed=True)
+        chat_resolved = resolve_model_pricing(
+            self.chat_model, is_embed=False, namespace=self.namespace, workspace=self.workspace
+        )
+        embed_resolved = resolve_model_pricing(
+            self.embed_model, is_embed=True, namespace=self.namespace, workspace=self.workspace
+        )
 
         self.chat_prompt_price = (
             self._explicit_chat_prompt_price
@@ -174,7 +182,9 @@ class TokenCostTracker:
 
         model_dict: Dict[str, Dict[str, Any]] = {}
         try:
-            for entry in get_effective_pricing_catalog().get("models", []):
+            for entry in get_effective_pricing_catalog(
+                namespace=self.namespace, workspace=self.workspace
+            ).get("models", []):
                 model_spec = _build_litellm_model_spec(
                     entry["input_cost_per_token"], entry["output_cost_per_token"]
                 )
@@ -247,7 +257,12 @@ class TokenCostTracker:
             )
 
         # 2. Offline model pricing catalog + saved/env/file overrides
-        resolved_pricing = resolve_model_pricing(target_model, is_embed=is_embed)
+        resolved_pricing = resolve_model_pricing(
+            target_model,
+            is_embed=is_embed,
+            namespace=getattr(self, "namespace", None),
+            workspace=getattr(self, "workspace", None),
+        )
         if resolved_pricing["matched"]:
             return float(
                 (prompt_tokens * resolved_pricing["input_cost_per_token"])
@@ -824,11 +839,24 @@ class TokenCostTracker:
                         parsed_response_cost = float(response_cost)
                     except (TypeError, ValueError):
                         parsed_response_cost = 0.0
-                    # Recompute from offline catalog when LiteLLM reports 0.0 or when our catalog/overrides match the model
-                    if parsed_response_cost <= 0.0 or resolve_model_pricing(model, is_embed=is_embed)["matched"]:
+                    # Recompute from offline catalog when LiteLLM reports 0.0, explicit overrides are active, or our catalog matches
+                    if parsed_response_cost <= 0.0 or tracker_self._has_explicit_price_override(is_embed):
                         response_cost = None
                     else:
-                        response_cost = parsed_response_cost
+                        resolved_pricing = resolve_model_pricing(
+                            model,
+                            is_embed=is_embed,
+                            namespace=getattr(tracker_self, "namespace", None),
+                            workspace=getattr(tracker_self, "workspace", None),
+                        )
+                        response_cost = (
+                            float(
+                                (prompt_tokens * resolved_pricing["input_cost_per_token"])
+                                + (output_tokens * resolved_pricing["output_cost_per_token"])
+                            )
+                            if resolved_pricing["matched"]
+                            else parsed_response_cost
+                        )
 
                 if is_embed:
                     embed_label_model = (
@@ -919,23 +947,49 @@ class TokenCostTracker:
 
         tracker_self = self
 
-        def _should_skip_for_litellm(called_from_litellm: bool) -> bool:
-            return called_from_litellm and getattr(tracker_self, "_litellm_callback", None) is not None
-
-        def _unwrap_raw_response(raw_response: Any) -> Any:
-            if type(raw_response).__name__ in ("LegacyAPIResponse", "APIResponse", "AsyncAPIResponse") and hasattr(raw_response, "parse"):
-                try:
-                    return raw_response.parse()
-                except Exception:
-                    return raw_response
+        def _record_openai_call(
+            raw_response: Any,
+            kwargs: Dict[str, Any],
+            is_embed: bool,
+            called_from_litellm: bool,
+        ) -> Any:
+            if called_from_litellm and getattr(tracker_self, "_litellm_callback", None) is not None:
+                return raw_response
+            try:
+                parsed_response = (
+                    raw_response.parse()
+                    if type(raw_response).__name__ in ("LegacyAPIResponse", "APIResponse", "AsyncAPIResponse")
+                    and hasattr(raw_response, "parse")
+                    else raw_response
+                )
+            except Exception:
+                parsed_response = raw_response
+            try:
+                active_category = (
+                    getattr(tracker_self, "_openai_category", None)
+                    or getattr(tracker_self, "_active_category", None)
+                    or category
+                )
+                default_model = tracker_self.embed_model if is_embed else tracker_self.chat_model
+                model = kwargs.get("model") or getattr(parsed_response, "model", default_model)
+                prompt_tokens, output_tokens = tracker_self._extract_tokens(
+                    parsed_response, kwargs=kwargs, is_embed=is_embed
+                )
+                source = (
+                    _format_embed_source(active_category, str(model))
+                    if is_embed
+                    else f"{active_category} ({model})"
+                )
+                tracker_self.track(
+                    source=source,
+                    calls=1,
+                    prompt_tokens=prompt_tokens,
+                    output_tokens=0 if is_embed else output_tokens,
+                    model=model,
+                )
+            except Exception as error:
+                logging.debug(f"Error in openai tracking callback: {error}")
             return raw_response
-
-        def _current_openai_category() -> str:
-            return (
-                getattr(tracker_self, "_openai_category", None)
-                or getattr(tracker_self, "_active_category", None)
-                or category
-            )
 
         # 1. Patch AsyncCompletions.create
         if hasattr(chat_mod, "AsyncCompletions") and hasattr(chat_mod.AsyncCompletions, "create"):
@@ -947,26 +1001,9 @@ class TokenCostTracker:
                                  stream_requested=bool(kwargs.get("stream", False))) as event:
                     raw_response = await tracker_self._orig_async_chat(*args, **kwargs)
                     event.update(response_usage(raw_response))
-                if _should_skip_for_litellm(called_from_litellm):
-                    return raw_response
-                try:
-                    parsed_response = _unwrap_raw_response(raw_response)
-                    active_category = _current_openai_category()
-                    model = kwargs.get("model") or getattr(parsed_response, "model", tracker_self.chat_model)
-                    prompt_tokens, output_tokens = tracker_self._extract_tokens(
-                        parsed_response, kwargs=kwargs, is_embed=False
-                    )
-                    source = f"{active_category} ({model})"
-                    tracker_self.track(
-                        source=source,
-                        calls=1,
-                        prompt_tokens=prompt_tokens,
-                        output_tokens=output_tokens,
-                        model=model,
-                    )
-                except Exception as error:
-                    logging.debug(f"Error in openai tracking callback: {error}")
-                return raw_response
+                return _record_openai_call(
+                    raw_response, kwargs, is_embed=False, called_from_litellm=called_from_litellm
+                )
 
             chat_mod.AsyncCompletions.create = wrapped_async_chat
 
@@ -980,26 +1017,9 @@ class TokenCostTracker:
                                  stream_requested=bool(kwargs.get("stream", False))) as event:
                     raw_response = tracker_self._orig_sync_chat(*args, **kwargs)
                     event.update(response_usage(raw_response))
-                if _should_skip_for_litellm(called_from_litellm):
-                    return raw_response
-                try:
-                    parsed_response = _unwrap_raw_response(raw_response)
-                    active_category = _current_openai_category()
-                    model = kwargs.get("model") or getattr(parsed_response, "model", tracker_self.chat_model)
-                    prompt_tokens, output_tokens = tracker_self._extract_tokens(
-                        parsed_response, kwargs=kwargs, is_embed=False
-                    )
-                    source = f"{active_category} ({model})"
-                    tracker_self.track(
-                        source=source,
-                        calls=1,
-                        prompt_tokens=prompt_tokens,
-                        output_tokens=output_tokens,
-                        model=model,
-                    )
-                except Exception as error:
-                    logging.debug(f"Error in openai sync tracking callback: {error}")
-                return raw_response
+                return _record_openai_call(
+                    raw_response, kwargs, is_embed=False, called_from_litellm=called_from_litellm
+                )
 
             chat_mod.Completions.create = wrapped_sync_chat
 
@@ -1013,26 +1033,9 @@ class TokenCostTracker:
                                  stream_requested=bool(kwargs.get("stream", False))) as event:
                     raw_response = await tracker_self._orig_async_embed(*args, **kwargs)
                     event.update(response_usage(raw_response))
-                if _should_skip_for_litellm(called_from_litellm):
-                    return raw_response
-                try:
-                    parsed_response = _unwrap_raw_response(raw_response)
-                    active_category = _current_openai_category()
-                    model = kwargs.get("model") or getattr(parsed_response, "model", tracker_self.embed_model)
-                    prompt_tokens, _ = tracker_self._extract_tokens(
-                        parsed_response, kwargs=kwargs, is_embed=True
-                    )
-                    source = _format_embed_source(active_category, str(model))
-                    tracker_self.track(
-                        source=source,
-                        calls=1,
-                        prompt_tokens=prompt_tokens,
-                        output_tokens=0,
-                        model=model,
-                    )
-                except Exception as error:
-                    logging.debug(f"Error in openai embed tracking callback: {error}")
-                return raw_response
+                return _record_openai_call(
+                    raw_response, kwargs, is_embed=True, called_from_litellm=called_from_litellm
+                )
 
             embed_mod.AsyncEmbeddings.create = wrapped_async_embed
 
@@ -1046,26 +1049,9 @@ class TokenCostTracker:
                                  stream_requested=bool(kwargs.get("stream", False))) as event:
                     raw_response = tracker_self._orig_sync_embed(*args, **kwargs)
                     event.update(response_usage(raw_response))
-                if _should_skip_for_litellm(called_from_litellm):
-                    return raw_response
-                try:
-                    parsed_response = _unwrap_raw_response(raw_response)
-                    active_category = _current_openai_category()
-                    model = kwargs.get("model") or getattr(parsed_response, "model", tracker_self.embed_model)
-                    prompt_tokens, _ = tracker_self._extract_tokens(
-                        parsed_response, kwargs=kwargs, is_embed=True
-                    )
-                    source = _format_embed_source(active_category, str(model))
-                    tracker_self.track(
-                        source=source,
-                        calls=1,
-                        prompt_tokens=prompt_tokens,
-                        output_tokens=0,
-                        model=model,
-                    )
-                except Exception as error:
-                    logging.debug(f"Error in openai sync embed tracking callback: {error}")
-                return raw_response
+                return _record_openai_call(
+                    raw_response, kwargs, is_embed=True, called_from_litellm=called_from_litellm
+                )
 
             embed_mod.Embeddings.create = wrapped_sync_embed
 

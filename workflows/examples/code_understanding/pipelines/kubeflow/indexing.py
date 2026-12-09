@@ -228,15 +228,6 @@ def graphrag_evaluation_op(graphrag_dir: Input[Dataset], eval_results: Output[Da
                 token_tracker.save_to_file(os.path.join(output_directory, "tokens.json"))
             except Exception as error:
                 logging.debug(f"Failed to persist tokens.json to {output_directory}: {error}")
-        try:
-            token_tracker.upload_to_mlflow(git_slug=git_slug, stage="Evaluation", multi_repo=multi_repo)
-        except Exception as error:
-            logging.debug(f"Failed to upload tokens to MLflow in evaluation pod: {error}")
-        try:
-            token_summary = token_tracker.format_summary()
-            logging.info("\n" + token_summary)
-        except Exception as error:
-            logging.debug(f"Failed to print token summary in evaluation pod: {error}")
 
 
 @inject_secret_as_env(secret_name="code-understanding-env")

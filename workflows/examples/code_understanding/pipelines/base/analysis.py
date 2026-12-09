@@ -436,7 +436,12 @@ class AnalysisPipeline:
         try:
             try:
                 from utils.token_tracker import TokenCostTracker
-                req_token_tracker = TokenCostTracker(git_slug=git_slug, git_repo=git_repo)
+                req_token_tracker = TokenCostTracker(
+                    git_slug=git_slug,
+                    git_repo=git_repo,
+                    namespace=namespace,
+                    workspace=workspace,
+                )
             except Exception:
                 req_token_tracker = None
 
@@ -468,31 +473,13 @@ class AnalysisPipeline:
                 dur_tracker = None
 
             duration_context = dur_tracker.measure(stage="Analysis", step="Adhoc Query") if dur_tracker else nullcontext()
-            had_litellm_callbacks = getattr(analyzer.token_tracker, "_litellm_callback", None) is not None
-            had_openai_tracking = bool(getattr(analyzer.token_tracker, "_openai_tracking_enabled", False))
-            if hasattr(analyzer, "token_tracker") and analyzer.token_tracker:
-                if not had_litellm_callbacks and hasattr(analyzer.token_tracker, "enable_litellm_callbacks"):
-                    analyzer.token_tracker.enable_litellm_callbacks(
-                        category="GraphRAG Global Search" if use_global else "GraphRAG Local Search"
-                    )
-                if not had_openai_tracking and hasattr(analyzer.token_tracker, "enable_openai_tracking"):
-                    analyzer.token_tracker.enable_openai_tracking(
-                        category="GraphRAG Global Search" if use_global else "GraphRAG Local Search"
-                    )
-            try:
-                with duration_context:
-                    result = asyncio.run(analyzer.query_with_llm(
-                        question + postamble,
-                        retry_count=retry_count,
-                        use_global=use_global,
-                        response_type="Multiple Paragraphs, plain text, no markdown formatting",
-                    ))
-            finally:
-                if hasattr(analyzer, "token_tracker") and analyzer.token_tracker:
-                    if not had_openai_tracking and hasattr(analyzer.token_tracker, "disable_openai_tracking"):
-                        analyzer.token_tracker.disable_openai_tracking()
-                    if not had_litellm_callbacks and hasattr(analyzer.token_tracker, "disable_litellm_callbacks"):
-                        analyzer.token_tracker.disable_litellm_callbacks()
+            with duration_context:
+                result = asyncio.run(analyzer.query_with_llm(
+                    question + postamble,
+                    retry_count=retry_count,
+                    use_global=use_global,
+                    response_type="Multiple Paragraphs, plain text, no markdown formatting",
+                ))
 
             try:
                 analyzer.token_tracker.log_to_mlflow()

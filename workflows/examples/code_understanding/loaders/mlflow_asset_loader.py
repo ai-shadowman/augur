@@ -874,10 +874,11 @@ class MlFlowAssetLoader(AssetLoader):
         """Downloads persisted user model pricing overrides from MLflow global enrichments."""
         from utils.model_pricing import PRICING_OVERRIDES_REL_PATH
 
+        enrichment_path = f"{self.RESULTS_PATH_PREFIX_ENRICHMENTS}/.assets/{PRICING_OVERRIDES_REL_PATH}"
         overrides_data = self.download(
-            PRICING_OVERRIDES_REL_PATH,
+            enrichment_path,
             experiment_name=self.RESULT_DIRECTORY_ASSET_EXPERIMENT,
-            asset_tags={"category": "enrichments"},
+            asset_tags={"category": "enrichments", "git_slug": None},
         )
         return overrides_data if isinstance(overrides_data, dict) else {}
 

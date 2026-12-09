@@ -255,16 +255,35 @@ test("Model Pricing tab loads catalog, filters rows, adds custom models, overrid
       source: "builtin",
       has_builtin: true,
     },
+    {
+      model: "env/locked-model",
+      provider: "Env",
+      category: "chat",
+      input_per_1m: 0.125,
+      output_per_1m: 0.0025,
+      aliases: [],
+      source: "env",
+      has_builtin: false,
+    },
   ];
 
   const app = await createPricingApp(seedModels);
 
-  // Opening pricing tab lazily fetches /api/v2/model-pricing and renders both models
+  // Opening pricing tab lazily fetches /api/v2/model-pricing and renders models with 2-to-4 decimal formatting
   app.showTab("pricing");
   await flush();
   await flush();
   assert.equal(app.$("tab-pricing").classList.contains("hidden"), false);
   assert.match(app.$("pricing-list").innerHTML, /openai\/gpt-oss-120b/);
+  assert.match(app.$("pricing-list").innerHTML, /\$0\.60</);
+  assert.match(app.$("pricing-list").innerHTML, /\$0\.10</);
+  assert.match(app.$("pricing-list").innerHTML, /\$0\.125</);
+  assert.match(app.$("pricing-list").innerHTML, /\$0\.0025</);
+  assert.match(app.$("pricing-defaults-note").textContent, /\$0\.20 input per 1M/);
+  assert.match(
+    app.$("pricing-list").innerHTML,
+    /<button[^>]*class="cu-pricing-edit"[^>]*data-model="env\/locked-model"[^>]*disabled/,
+  );
   assert.match(app.$("pricing-list").innerHTML, /e5-mistral-7b-instruct/);
 
   // Filter by category = embedding

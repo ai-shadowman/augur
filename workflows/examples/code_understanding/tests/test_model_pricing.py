@@ -61,6 +61,7 @@ class TestModelPricingCatalogAndResolution(unittest.TestCase):
             "gemini-2.5-flash",
             "meta-llama/Llama-3.3-70B-Instruct",
             "meta-llama/Llama-4-Maverick-17B-128E-Instruct",
+            "muse-glimmer-30b-fp8",
             "Qwen/Qwen3-32B",
             "Qwen/Qwen2.5-Coder-32B-Instruct",
             "deepseek-ai/DeepSeek-V3",
@@ -114,6 +115,18 @@ class TestModelPricingCatalogAndResolution(unittest.TestCase):
         self.assertTrue(embed["matched"])
         self.assertEqual(embed["category"], "embedding")
         self.assertEqual(embed["output_per_1m"], 0.0)
+
+        # Muse Glimmer 30B FP8 and OpenShift AI / OpenRouter variants
+        for muse_variant in (
+            "muse-glimmer-30b-fp8",
+            "openai/muse-glimmer-30b-fp8",
+            "meta/muse-glimmer-30b",
+            "hosted_vllm/RedHatAI/Muse-Glimmer-30B-FP8-block",
+        ):
+            muse_resolved = resolve_model_pricing(muse_variant)
+            self.assertTrue(muse_resolved["matched"], f"Expected match for {muse_variant}")
+            self.assertAlmostEqual(muse_resolved["input_per_1m"], 0.30)
+            self.assertAlmostEqual(muse_resolved["output_per_1m"], 1.20)
 
     def test_precedence_env_json_and_file_override_builtin_catalog(self):
         """MODEL_PRICING_OVERRIDES env JSON > MODEL_PRICING_FILE > saved overrides > built-in catalog."""
@@ -316,16 +329,13 @@ class TestModelPricingPersistenceServices(unittest.TestCase):
                 )
 
     def test_mlflow_asset_loader_persists_overrides_via_global_enrichments(self):
-        """MlFlowAssetLoader saves and deletes model pricing overrides via register_enrichments."""
+        """MlFlowAssetLoader saves and loads model pricing overrides at results/.enrichments/.assets/pricing/..."""
+        import loaders.mlflow_asset_loader as mlflow_loader_module
         from loaders.mlflow_asset_loader import MlFlowAssetLoader
 
         loader = MlFlowAssetLoader(namespace="demo-ns", workspace="default")
         saved_payloads = []
-
-        def fake_download(path, *args, **kwargs):
-            if path == "pricing/model_pricing_overrides.json":
-                return saved_payloads[-1] if saved_payloads else None
-            return None
+        requested_uris = []
 
         def fake_register_enrichments(repo_dir=None, git_slug=None, enrichment_files=None):
             self.assertIsNone(git_slug)
@@ -333,27 +343,60 @@ class TestModelPricingPersistenceServices(unittest.TestCase):
             saved_payloads.append(enrichment_files["pricing/model_pricing_overrides.json"])
             return "ok"
 
-        with patch.object(loader, "download", side_effect=fake_download), patch.object(
-            loader, "register_enrichments", side_effect=fake_register_enrichments
-        ):
-            loader.save_model_pricing_override(
-                "my-vllm/granite-custom",
-                {
-                    "model": "my-vllm/granite-custom",
-                    "provider": "IBM Granite",
-                    "category": "chat",
-                    "input_per_1m": 0.09,
-                    "output_per_1m": 0.29,
-                    "aliases": [],
-                },
-            )
-            loaded = loader.load_model_pricing_overrides()
-            self.assertIn("my-vllm/granite-custom", loaded["models"])
+        with tempfile.TemporaryDirectory() as temp_dir:
+            artifact_file_path = os.path.join(temp_dir, "model_pricing_overrides.json")
+            expected_suffix = "/results/.enrichments/.assets/pricing/model_pricing_overrides.json"
 
-            loader.delete_model_pricing_override("my-vllm/granite-custom")
-            loaded_after = loader.load_model_pricing_overrides()
-            self.assertNotIn("my-vllm/granite-custom", loaded_after["models"])
-            self.assertIn("my-vllm/granite-custom", loaded_after.get("deleted", []))
+            def fake_download_artifacts(artifact_uri):
+                requested_uris.append(artifact_uri)
+                if not artifact_uri.endswith(expected_suffix) or not saved_payloads:
+                    raise RuntimeError(f"404 RESOURCE_DOES_NOT_EXIST: {artifact_uri}")
+                with open(artifact_file_path, "w", encoding="utf-8") as temp_artifact:
+                    json.dump(saved_payloads[-1], temp_artifact)
+                return artifact_file_path
+
+            fake_checkpoint_run = types.SimpleNamespace(
+                info=types.SimpleNamespace(
+                    run_id="run-enrich-1",
+                    artifact_uri="mlflow-artifacts:/100/run-enrich-1/artifacts",
+                    start_time=1000,
+                ),
+                data=types.SimpleNamespace(tags={"category": "enrichments", "latest": "true"}),
+            )
+            fake_experiment = types.SimpleNamespace(
+                experiment_id="100",
+                artifact_location="mlflow-artifacts:/100",
+                lifecycle_stage="active",
+            )
+            fake_mlflow = MagicMock()
+            fake_mlflow.artifacts.download_artifacts.side_effect = fake_download_artifacts
+
+            with patch.object(mlflow_loader_module, "_ensure_mlflow_imported"), \
+                 patch.object(mlflow_loader_module, "mlflow", fake_mlflow, create=True), \
+                 patch.object(mlflow_loader_module, "MlflowClient"), \
+                 patch.object(loader, "get_or_create_experiment_by_name", return_value=fake_experiment), \
+                 patch.object(loader, "_get_global_enrichment_runs", return_value=[fake_checkpoint_run]) as mock_global_runs, \
+                 patch.object(loader, "register_enrichments", side_effect=fake_register_enrichments):
+                loader.save_model_pricing_override(
+                    "my-vllm/granite-custom",
+                    {
+                        "model": "my-vllm/granite-custom",
+                        "provider": "IBM Granite",
+                        "category": "chat",
+                        "input_per_1m": 0.09,
+                        "output_per_1m": 0.29,
+                        "aliases": [],
+                    },
+                )
+                loaded = loader.load_model_pricing_overrides()
+                self.assertIn("my-vllm/granite-custom", loaded.get("models", {}))
+                mock_global_runs.assert_called()
+                self.assertTrue(any(uri.endswith(expected_suffix) for uri in requested_uris))
+
+                loader.delete_model_pricing_override("my-vllm/granite-custom")
+                loaded_after = loader.load_model_pricing_overrides()
+                self.assertNotIn("my-vllm/granite-custom", loaded_after.get("models", {}))
+                self.assertIn("my-vllm/granite-custom", loaded_after.get("deleted", []))
 
 
 def _ensure_fastapi_test_stubs():
@@ -646,6 +689,103 @@ class TestModelPricingFastAPIRoutes(unittest.TestCase):
                 and "_download_and_merge_enrichments" in log_record.getMessage()
             ]
             self.assertEqual(info_404_records, [])
+
+    def test_normalize_pricing_rejects_nan_infinity_and_invalid_category(self):
+        """normalize_pricing_entry rejects NaN, Infinity, and invalid category values across env/file/API."""
+        import math
+        from utils.model_pricing import (
+            invalidate_pricing_cache,
+            normalize_pricing_entry,
+            resolve_model_pricing,
+        )
+
+        with self.assertRaises(ValueError):
+            normalize_pricing_entry("gpt-4o", {"input_per_1m": float("nan"), "output_per_1m": 1.0})
+        with self.assertRaises(ValueError):
+            normalize_pricing_entry("gpt-4o", {"input_per_1m": 1.0, "output_per_1m": float("inf")})
+        with self.assertRaises(ValueError):
+            normalize_pricing_entry("gpt-4o", {"category": "audio", "input_per_1m": 1.0, "output_per_1m": 1.0})
+
+        with patch.dict(
+            os.environ,
+            {"MODEL_PRICING_OVERRIDES": '{"gpt-4o": {"input_per_1m": "NaN", "output_per_1m": 1.0}}'},
+            clear=False,
+        ):
+            invalidate_pricing_cache()
+            resolved = resolve_model_pricing("gpt-4o")
+            self.assertTrue(math.isfinite(resolved["input_per_1m"]))
+            self.assertAlmostEqual(resolved["input_per_1m"], 2.50)
+
+    def test_effective_catalog_and_file_overrides_are_cached_across_calls(self):
+        """Repeated resolve_model_pricing calls reuse cached catalog and file overrides until invalidated."""
+        import builtins
+        from utils.model_pricing import invalidate_pricing_cache, resolve_model_pricing
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            override_file_path = os.path.join(temp_dir, "cached_prices.json")
+            with open(override_file_path, "w", encoding="utf-8") as override_file:
+                json.dump(
+                    {"models": {"cached/model-7b": {"input_per_1m": 0.42, "output_per_1m": 0.84, "category": "chat"}}},
+                    override_file,
+                )
+
+            open_count = 0
+            real_open = builtins.open
+
+            def counting_open(file, *args, **kwargs):
+                nonlocal open_count
+                if os.path.abspath(str(file)) == os.path.abspath(override_file_path):
+                    open_count += 1
+                return real_open(file, *args, **kwargs)
+
+            with patch.dict(os.environ, {"MODEL_PRICING_FILE": override_file_path}, clear=False), \
+                 patch.object(builtins, "open", side_effect=counting_open):
+                invalidate_pricing_cache()
+                for _ in range(5):
+                    resolved = resolve_model_pricing("cached/model-7b")
+                    self.assertAlmostEqual(resolved["input_per_1m"], 0.42)
+                self.assertEqual(open_count, 1)
+
+                invalidate_pricing_cache()
+                resolve_model_pricing("cached/model-7b")
+                self.assertEqual(open_count, 2)
+
+    def test_token_cost_tracker_passes_namespace_and_workspace_to_pricing_resolver(self):
+        """TokenCostTracker resolves namespace-scoped pricing overrides rather than falling back to pod default."""
+        from utils.model_pricing import invalidate_pricing_cache
+        from utils.token_tracker import TokenCostTracker
+
+        def fake_loader_factory(namespace=None, workspace=None):
+            mock_loader = MagicMock()
+            if namespace == "team-b" and workspace == "ws-1":
+                mock_loader.load_model_pricing_overrides.return_value = {
+                    "models": {
+                        "openai/gpt-oss-120b": {
+                            "provider": "OpenAI",
+                            "category": "chat",
+                            "input_per_1m": 1.23,
+                            "output_per_1m": 4.56,
+                        }
+                    }
+                }
+            else:
+                mock_loader.load_model_pricing_overrides.return_value = {}
+            return mock_loader
+
+        with patch.dict(os.environ, {"MLFLOW_WORKSPACE": "demo"}, clear=False), \
+             patch("loaders.default_asset_loader.DefaultAssetLoader", side_effect=fake_loader_factory):
+            os.environ.pop("CHAT_PRICE_PER_PROMPT_TOKEN", None)
+            os.environ.pop("CHAT_PRICE_PER_OUTPUT_TOKEN", None)
+            invalidate_pricing_cache()
+
+            tracker = TokenCostTracker(
+                chat_model="openai/gpt-oss-120b",
+                namespace="team-b",
+                workspace="ws-1",
+                print_to_console=False,
+            )
+            cost = tracker.calculate_cost(1_000_000, 1_000_000, model="openai/gpt-oss-120b")
+            self.assertAlmostEqual(cost, 1.23 + 4.56, places=5)
 
 
 if __name__ == "__main__":

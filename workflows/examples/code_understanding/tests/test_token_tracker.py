@@ -1752,6 +1752,93 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             self.assertIn("GuideLLM Benchmark (openai/gpt-oss-120b)", second_tracker.records)
             self.assertEqual(second_tracker.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]["calls"], 49)
 
+    def test_run_adhoc_query_uses_namespace_pricing_without_global_callback_races(self):
+        """run_adhoc_query passes namespace/workspace to TokenCostTracker and leaves global OpenAI/LiteLLM hooks untouched."""
+        from contextlib import nullcontext
+        import types
+        import utils.token_tracker as token_tracker_module
+        from pipelines.base.analysis import AnalysisPipeline
+
+        sentinel_async_create = AsyncMock()
+        fake_litellm = types.SimpleNamespace(
+            success_callback=[],
+            _async_success_callback=[],
+            callbacks=[],
+            failure_callback=[],
+            _async_failure_callback=[],
+        )
+        completions_module = types.ModuleType("openai.resources.chat.completions")
+        completions_module.AsyncCompletions = type("MockAsyncCompletions", (), {"create": sentinel_async_create})
+        completions_module.Completions = type("MockCompletions", (), {"create": MagicMock()})
+        embeddings_module = types.ModuleType("openai.resources.embeddings")
+        embeddings_module.AsyncEmbeddings = type("MockAsyncEmbeddings", (), {"create": AsyncMock()})
+        embeddings_module.Embeddings = type("MockEmbeddings", (), {"create": MagicMock()})
+        openai_modules = {
+            "openai": types.ModuleType("openai"),
+            "openai.resources": types.ModuleType("openai.resources"),
+            "openai.resources.chat": types.ModuleType("openai.resources.chat"),
+            "openai.resources.chat.completions": completions_module,
+            "openai.resources.embeddings": embeddings_module,
+        }
+
+        captured_tracker_info = {}
+
+        class FakeAnalyzer:
+            def __init__(self, source_path, git_slug="", multi_repo=False, token_tracker=None):
+                self.token_tracker = token_tracker
+                captured_tracker_info["namespace"] = getattr(token_tracker, "namespace", None)
+                captured_tracker_info["workspace"] = getattr(token_tracker, "workspace", None)
+
+            async def query_with_llm(self, prompt, **kwargs):
+                # Global hooks must NOT be modified while an ad-hoc query executes
+                captured_tracker_info["callbacks_during_query"] = list(fake_litellm.success_callback)
+                captured_tracker_info["async_create_during_query"] = completions_module.AsyncCompletions.create
+                return "Ad-hoc answer"
+
+        with tempfile.TemporaryDirectory() as temp_dir, \
+             patch.object(token_tracker_module, "HAS_LITELLM", True), \
+             patch.object(token_tracker_module, "litellm", fake_litellm), \
+             patch.dict(sys.modules, openai_modules), \
+             patch("pipelines.base.analysis._resolve_mlflow_index_run_id", return_value="run-idx-1"), \
+             patch("pipelines.base.analysis._acquire_query_index_dir", return_value=nullcontext(temp_dir)), \
+             patch("utils.graphrag_utils.DependencyAnalyzer", FakeAnalyzer), \
+             patch("loaders.default_asset_loader.DefaultAssetLoader") as mock_loader_class:
+            mock_loader_class.get_log_results_artifact_path.return_value = "adhoc/repo"
+            answer = AnalysisPipeline().run_adhoc_query(
+                question="What is main?",
+                git_repo="https://github.com/org/repo",
+                git_branch="main",
+                namespace="team-b",
+                workspace="ws-1",
+            )
+
+        self.assertEqual(answer.strip(), "Ad-hoc answer")
+        self.assertEqual(captured_tracker_info.get("namespace"), "team-b")
+        self.assertEqual(captured_tracker_info.get("workspace"), "ws-1")
+        self.assertEqual(captured_tracker_info.get("callbacks_during_query"), [])
+        self.assertIs(captured_tracker_info.get("async_create_during_query"), sentinel_async_create)
+
+    def test_kubeflow_evaluation_op_does_not_duplicate_token_upload(self):
+        """kubeflow/indexing.py graphrag_evaluation_op delegates MLflow token upload to evaluate_graphrag_index once."""
+        import ast
+        from pathlib import Path
+
+        kubeflow_indexing_path = Path(__file__).resolve().parent.parent / "pipelines" / "kubeflow" / "indexing.py"
+        tree = ast.parse(kubeflow_indexing_path.read_text(encoding="utf-8"))
+        eval_op_node = next(
+            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "graphrag_evaluation_op"
+        )
+        token_uploads_in_op = [
+            call_node
+            for call_node in ast.walk(eval_op_node)
+            if isinstance(call_node, ast.Call)
+            and isinstance(call_node.func, ast.Attribute)
+            and call_node.func.attr == "upload_to_mlflow"
+            and isinstance(call_node.func.value, ast.Name)
+            and call_node.func.value.id == "token_tracker"
+        ]
+        self.assertEqual(token_uploads_in_op, [])
+
 
 
 

@@ -190,6 +190,18 @@
       "output_per_1m": 0.4,
       "aliases": ["gemini-2.0-flash", "gemini-2.0-flash-lite"]
     },
+    "muse-glimmer-30b-fp8": {
+      "provider": "Meta",
+      "category": "chat",
+      "input_per_1m": 0.3,
+      "output_per_1m": 1.2,
+      "aliases": [
+        "muse-glimmer-30b",
+        "meta/muse-glimmer-30b",
+        "meta-models/Muse-Glimmer-30B",
+        "RedHatAI/Muse-Glimmer-30B-FP8-block"
+      ]
+    },
     "meta-llama/Llama-4-Maverick-17B-128E-Instruct": {
       "provider": "Meta",
       "category": "chat",

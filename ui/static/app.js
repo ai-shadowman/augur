@@ -513,7 +513,7 @@ function showTab(name) {
 function formatUsdPer1M(amount) {
   const numericAmount = Number(amount ?? 0);
   if (!isFinite(numericAmount)) return "$0.00";
-  return "$" + numericAmount.toFixed(4).replace(/(\.\d{2})0+$/, "$1").replace(/(\.\d*[1-9])0+$/, "$1");
+  return "$" + numericAmount.toFixed(4).replace(/(\.\d{2})0+$/, "$1").replace(/(\.\d{2}\d*?[1-9])0+$/, "$1");
 }
 
 function pricingSourceChip(entry) {
@@ -557,6 +557,9 @@ function renderModelPricing() {
     const aliasSummary = item.aliases && item.aliases.length
       ? ` · aliases: ${item.aliases.slice(0, 3).join(", ")}${item.aliases.length > 3 ? ` (+${item.aliases.length - 3})` : ""}`
       : "";
+    const editButtonAttributes = item.source === "env"
+      ? ' disabled title="Managed by MODEL_PRICING_OVERRIDES or MODEL_PRICING_FILE"'
+      : "";
     const actionButtonHtml = item.source === "override"
       ? `<button type="button" class="cu-pricing-reset" data-model="${esc(item.model)}" title="Reset to built-in default (${formatUsdPer1M(item.builtin_input_per_1m)} / ${formatUsdPer1M(item.builtin_output_per_1m)})">Reset</button>`
       : item.source === "custom"
@@ -573,7 +576,7 @@ function renderModelPricing() {
       <td>${pricingSourceChip(item)}</td>
       <td>
         <div class="cu-run-list-actions">
-          <button type="button" class="cu-pricing-edit" data-model="${esc(item.model)}">Edit</button>
+          <button type="button" class="cu-pricing-edit" data-model="${esc(item.model)}"${editButtonAttributes}>Edit</button>
           ${actionButtonHtml}
         </div>
       </td>
@@ -2008,7 +2011,7 @@ $("pricing-type").addEventListener("change", () => {
 });
 $("pricing-list").addEventListener("click", (event) => {
   const actionButton = event.target?.closest?.("button[data-model]");
-  if (!actionButton) return;
+  if (!actionButton || actionButton.disabled) return;
   const modelId = actionButton.dataset.model;
   if (actionButton.classList.contains("cu-pricing-edit")) {
     const entry = state.modelPricing.find((modelEntry) => modelEntry.model === modelId);

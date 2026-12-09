@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -36,10 +35,10 @@ router = APIRouter(prefix="/api/v2/model-pricing", tags=["model-pricing"])
 class UpsertModelPricingRequest(BaseModel):
     model: str = Field(..., min_length=1, description="Model ID (e.g. openai/gpt-oss-120b or gpt-4o)")
     provider: str = Field(default="Custom", description="Model provider or family label")
-    category: str = Field(default="chat", description="'chat' or 'embedding'")
-    input_per_1m: float = Field(..., ge=0.0, description="USD cost per 1M input/prompt tokens")
+    category: str | None = Field(default=None, description="'chat' or 'embedding'")
+    input_per_1m: float = Field(..., description="USD cost per 1M input/prompt tokens")
     output_per_1m: float | None = Field(
-        default=None, ge=0.0, description="USD cost per 1M output/completion tokens"
+        default=None, description="USD cost per 1M output/completion tokens"
     )
     aliases: list[str] = Field(default_factory=list, description="Optional shorthand aliases")
 
@@ -59,57 +58,22 @@ def get_pricing_route(request: Request) -> dict[str, Any]:
 @router.post("")
 def post_pricing_route(body: UpsertModelPricingRequest, request: Request) -> dict[str, Any]:
     """Add a custom model or override a built-in model's per-token pricing."""
-    model_id = (body.model or "").strip()
-    if not model_id:
-        raise HTTPException(status_code=422, detail="model is required.")
-
-    category = (body.category or "chat").strip().lower()
-    if category in ("embed",):
-        category = "embedding"
-    if category not in ("chat", "embedding"):
-        raise HTTPException(
-            status_code=422, detail="category must be 'chat' or 'embedding'."
-        )
-
-    try:
-        input_per_1m = float(body.input_per_1m)
-    except (TypeError, ValueError) as error:
-        raise HTTPException(status_code=422, detail="input_per_1m must be a number.") from error
-    if not math.isfinite(input_per_1m) or input_per_1m < 0.0:
-        raise HTTPException(status_code=422, detail="input_per_1m must be >= 0.")
-
-    if body.output_per_1m is None:
-        if category == "embedding":
-            output_per_1m = 0.0
-        else:
-            raise HTTPException(
-                status_code=422, detail="output_per_1m is required for chat models."
-            )
-    else:
-        try:
-            output_per_1m = float(body.output_per_1m)
-        except (TypeError, ValueError) as error:
-            raise HTTPException(status_code=422, detail="output_per_1m must be a number.") from error
-        if not math.isfinite(output_per_1m) or output_per_1m < 0.0:
-            raise HTTPException(status_code=422, detail="output_per_1m must be >= 0.")
-
-    aliases = [str(alias).strip() for alias in (body.aliases or []) if str(alias).strip()]
     namespace = get_active_namespace(request)
     workspace = get_active_workspace(request)
     try:
         return upsert_model_pricing(
             {
-                "model": model_id,
+                "model": (body.model or "").strip(),
                 "provider": (body.provider or "").strip(),
-                "category": category,
-                "input_per_1m": input_per_1m,
-                "output_per_1m": output_per_1m,
-                "aliases": aliases,
+                "category": body.category,
+                "input_per_1m": body.input_per_1m,
+                "output_per_1m": body.output_per_1m,
+                "aliases": [str(alias).strip() for alias in (body.aliases or []) if str(alias).strip()],
             },
             namespace=namespace,
             workspace=workspace,
         )
-    except ValueError as error:
+    except (TypeError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except Exception as error:
         logger.exception("Failed to upsert model pricing")

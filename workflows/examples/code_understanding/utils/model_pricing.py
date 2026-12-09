@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -44,7 +45,8 @@ _RUNTIME_PREFIXES = (
 _QUANT_OR_DATE_SUFFIX_RE = re.compile(
     r"(?:"
     r"-quantized\.[a-z0-9._-]+"
-    r"|-fp8(?:-dynamic)?"
+    r"|-fp8(?:-dynamic|-block)?"
+    r"|-(?:nv)?fp4"
     r"|-bf16|-fp16"
     r"|-int[48]"
     r"|-awq|-gptq|-gguf"
@@ -61,12 +63,17 @@ _CACHE_TTL_SECONDS = 300.0
 _CACHE_LOCK = threading.RLock()
 _BUILTIN_CACHE: dict[str, Any] | None = None
 _SAVED_OVERRIDES_CACHE: dict[tuple[str, str], tuple[float, dict[str, dict[str, Any]]]] = {}
+_EFFECTIVE_CATALOG_CACHE: dict[
+    tuple[str, str, str, str],
+    tuple[float, dict[str, Any], dict[str | None, dict[str, dict[str, Any]]]],
+] = {}
 
 
 def invalidate_pricing_cache() -> None:
     """Clears cached override lookups so subsequent calls reload immediately."""
     with _CACHE_LOCK:
         _SAVED_OVERRIDES_CACHE.clear()
+        _EFFECTIVE_CATALOG_CACHE.clear()
 
 
 def _infer_category(model_id: str, raw_category: Any = None) -> str:
@@ -75,6 +82,8 @@ def _infer_category(model_id: str, raw_category: Any = None) -> str:
         return "embedding"
     if normalized_category == "chat":
         return "chat"
+    if normalized_category:
+        raise ValueError(f"Invalid category '{raw_category}'; must be 'chat' or 'embedding'.")
     lowered_model_id = model_id.lower()
     if any(token_hint in lowered_model_id for token_hint in ("embed", "bge-", "e5-", "voyage-")):
         return "embedding"
@@ -111,8 +120,13 @@ def normalize_pricing_entry(model_id: str, raw: Any) -> dict[str, Any]:
     else:
         raise ValueError(f"Missing 'output_per_1m' for model '{clean_model}'.")
 
-    if input_per_1m < 0 or output_per_1m < 0:
-        raise ValueError(f"Token prices for '{clean_model}' must be non-negative.")
+    if (
+        not math.isfinite(input_per_1m)
+        or not math.isfinite(output_per_1m)
+        or input_per_1m < 0
+        or output_per_1m < 0
+    ):
+        raise ValueError(f"Token prices for '{clean_model}' must be finite non-negative numbers.")
 
     raw_aliases = raw.get("aliases") or []
     if isinstance(raw_aliases, str):
@@ -342,11 +356,38 @@ def _candidate_keys(model_name: str) -> list[str]:
     return candidates
 
 
-def get_effective_pricing_catalog(
+def _build_lookup_index(entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_exact: dict[str, dict[str, Any]] = {}
+    by_basename: dict[str, dict[str, Any]] = {}
+    by_alias: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        model_lower = entry["model"].lower()
+        by_exact.setdefault(model_lower, entry)
+        if "/" in model_lower:
+            by_basename.setdefault(model_lower.rsplit("/", 1)[-1], entry)
+        for alias in entry.get("aliases") or []:
+            alias_lower = str(alias).strip().lower()
+            if alias_lower:
+                by_alias.setdefault(alias_lower, entry)
+    return {"exact": by_exact, "alias": by_alias, "basename": by_basename}
+
+
+def _get_cached_catalog_and_indexes(
     namespace: str | None = None,
     workspace: str | None = None,
-) -> dict[str, Any]:
-    """Returns merged model pricing catalog with provenance ('builtin', 'override', 'custom', 'env')."""
+) -> tuple[dict[str, Any], dict[str | None, dict[str, dict[str, Any]]]]:
+    namespace_key = str(namespace or os.getenv("MLFLOW_WORKSPACE") or "")
+    workspace_key = str(workspace or os.getenv("PROJECT_WORKSPACE") or "default")
+    file_path = os.getenv("MODEL_PRICING_FILE", "").strip()
+    raw_env_json = os.getenv("MODEL_PRICING_OVERRIDES", "").strip()
+    cache_key = (namespace_key, workspace_key, file_path, raw_env_json)
+
+    current_time = time.monotonic()
+    with _CACHE_LOCK:
+        cached = _EFFECTIVE_CATALOG_CACHE.get(cache_key)
+        if cached is not None and current_time < cached[0]:
+            return cached[1], cached[2]
+
     builtin_catalog = load_builtin_pricing_catalog()
     builtin_models = builtin_catalog["models"]
     saved_overrides = _load_saved_overrides(namespace=namespace, workspace=workspace)
@@ -406,9 +447,29 @@ def get_effective_pricing_catalog(
         return (source_rank, catalog_item["provider"].lower(), catalog_item["model"].lower())
 
     models_list = sorted(merged_models.values(), key=_sort_key)
-    return {
+    catalog = {
         "defaults": builtin_catalog["defaults"],
         "models": models_list,
+    }
+    lookup_indexes: dict[str | None, dict[str, dict[str, Any]]] = {
+        None: _build_lookup_index(models_list),
+        "chat": _build_lookup_index([item for item in models_list if item["category"] == "chat"]),
+        "embedding": _build_lookup_index([item for item in models_list if item["category"] == "embedding"]),
+    }
+    with _CACHE_LOCK:
+        _EFFECTIVE_CATALOG_CACHE[cache_key] = (current_time + _CACHE_TTL_SECONDS, catalog, lookup_indexes)
+    return catalog, lookup_indexes
+
+
+def get_effective_pricing_catalog(
+    namespace: str | None = None,
+    workspace: str | None = None,
+) -> dict[str, Any]:
+    """Returns merged model pricing catalog with provenance ('builtin', 'override', 'custom', 'env')."""
+    catalog, _ = _get_cached_catalog_and_indexes(namespace=namespace, workspace=workspace)
+    return {
+        "defaults": catalog["defaults"],
+        "models": list(catalog["models"]),
     }
 
 
@@ -419,25 +480,16 @@ def resolve_model_pricing(
     workspace: str | None = None,
 ) -> dict[str, Any]:
     """Resolves per-token and per-1M pricing for any model identifier or alias."""
-    catalog = get_effective_pricing_catalog(namespace=namespace, workspace=workspace)
+    catalog, lookup_indexes = _get_cached_catalog_and_indexes(namespace=namespace, workspace=workspace)
     defaults = catalog["defaults"]
 
     candidates = _candidate_keys(model_name or "")
     desired_category = "embedding" if is_embed is True else ("chat" if is_embed is False else None)
 
-    def _find_match(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
-        by_exact: dict[str, dict[str, Any]] = {}
-        by_basename: dict[str, dict[str, Any]] = {}
-        by_alias: dict[str, dict[str, Any]] = {}
-        for entry in entries:
-            model_lower = entry["model"].lower()
-            by_exact.setdefault(model_lower, entry)
-            if "/" in model_lower:
-                by_basename.setdefault(model_lower.rsplit("/", 1)[-1], entry)
-            for alias in entry.get("aliases") or []:
-                alias_lower = str(alias).strip().lower()
-                if alias_lower:
-                    by_alias.setdefault(alias_lower, entry)
+    def _find_in_index(index_map: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+        by_exact = index_map["exact"]
+        by_alias = index_map["alias"]
+        by_basename = index_map["basename"]
         for candidate_key in candidates:
             matched_model = by_exact.get(candidate_key) or by_alias.get(candidate_key) or by_basename.get(candidate_key)
             if matched_model is not None:
@@ -445,10 +497,8 @@ def resolve_model_pricing(
         return None
 
     matched_entry = (
-        _find_match([entry for entry in catalog["models"] if entry["category"] == desired_category])
-        if desired_category
-        else None
-    ) or _find_match(catalog["models"])
+        _find_in_index(lookup_indexes[desired_category]) if desired_category else None
+    ) or _find_in_index(lookup_indexes[None])
 
     if matched_entry is not None:
         return {
