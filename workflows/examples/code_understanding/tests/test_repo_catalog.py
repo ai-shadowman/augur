@@ -803,13 +803,13 @@ class TestPrepareIndexingConfigContextRules(unittest.TestCase):
         for name in self.NAMES:
             self.assertEqual(shared[name], (self.ASSETS / name).read_text(), name)
 
-    def test_branch_braces_remain_data_when_graphrag_formats_prompts(self):
+    def test_branch_braces_are_sanitized_before_graphrag_formats_prompts(self):
         from collections import defaultdict
 
         copied, _ = self.prepare(git_branch="release/{v2}")
         for name, prompt in copied.items():
             rendered = prompt.format_map(defaultdict(lambda: "test-input"))
-            self.assertIn("{v2}", rendered, name)
+            self.assertIn("org-train-release--v2--b6e3ce7f", rendered, name)
 
     def test_a_prompt_without_its_anchor_fails_instead_of_dropping_the_rule(self):
         from utils.prompt_utils import add_context_rules

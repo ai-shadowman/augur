@@ -146,7 +146,8 @@ def download_graphrag_output_directory(
     if multi_repo:
         git_slug = project_slug or None
     else:
-        git_slug = generate_git_slug(git_repo, git_branch) if git_repo else None
+        effective_branch = (git_branch or os.getenv("GIT_BRANCH", "main")).strip() or "main"
+        git_slug = generate_git_slug(git_repo, effective_branch) if git_repo else None
 
     output_dir = os.path.join(graphrag_source_path, "output")
     base_tags = {"category": "indexing"}
