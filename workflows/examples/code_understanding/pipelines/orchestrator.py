@@ -45,7 +45,7 @@ def single_repo_pipeline(
     project_workspace: str = "",
 ):
     if uses_kfp():
-        dg = DataGenerationPipeline.run(
+        data_generation_task = DataGenerationPipeline.run(
             git_repo=git_repo,
             git_branch=git_branch,
             git_username=git_username,
@@ -54,8 +54,8 @@ def single_repo_pipeline(
             pipeline_run_id=pipeline_run_id,
             project_workspace=project_workspace,
         )
-        idx = IndexingPipeline.run(
-            codebase_dir=dg.output,
+        indexing_task = IndexingPipeline.run(
+            codebase_dir=data_generation_task.output,
             git_repo=git_repo,
             git_branch=git_branch,
             multi_repo=multi_repo,
@@ -63,13 +63,13 @@ def single_repo_pipeline(
             project_workspace=project_workspace,
         )
         AnalysisPipeline.run(
-            graphrag_dir=idx.output,
+            graphrag_dir=indexing_task.output,
             git_repo=git_repo,
             git_branch=git_branch,
             multi_repo=multi_repo,
             pipeline_run_id=pipeline_run_id,
             project_workspace=project_workspace,
-        ).after(idx)
+        ).after(indexing_task)
     else:
         from pipelines.base.data_generation import generate_git_slug
 
@@ -119,19 +119,19 @@ def multi_repo_pipeline(
     project_workspace: str = "",
 ):
     if uses_kfp():
-        dg = DataGenerationPipeline.run_multi_repo(
+        data_generation_task = DataGenerationPipeline.run_multi_repo(
             pipeline_run_id=pipeline_run_id,
             runnable_repos=runnable_repos,
             project_workspace=project_workspace,
         )
-        idx = IndexingPipeline.run_multi_repo(
+        indexing_task = IndexingPipeline.run_multi_repo(
             parent_target_path=parent_target_path,
             pipeline_run_id=pipeline_run_id,
             project_slug=project_slug,
             project_workspace=project_workspace,
-        ).after(dg)
+        ).after(data_generation_task)
         AnalysisPipeline.run_multi_repo(
-            graphrag_dir=idx.outputs["graphrag_dir"],
+            graphrag_dir=indexing_task.outputs["graphrag_dir"],
             pipeline_run_id=pipeline_run_id,
             project_slug=project_slug,
             project_workspace=project_workspace,

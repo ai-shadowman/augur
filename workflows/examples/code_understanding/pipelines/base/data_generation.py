@@ -823,19 +823,19 @@ class DataGenerationPipeline:
                 except Exception as e:
                     logging.debug(f"Failed to record pod creation overhead in data generation: {e}")
                 with dur_tracker.measure(stage="Data Generation", step="Data Generation Total", metadata={"is_aggregate": True}):
-                    bench_result = benchmark_and_configure_concurrency(
+                    benchmark_result = benchmark_and_configure_concurrency(
                         dur_tracker=dur_tracker,
                         override_concurrency=override_concurrency,
                     )
-                    if token_tracker and bench_result:
+                    if token_tracker and benchmark_result:
                         from utils.token_tracker import extract_benchmark_tokens
-                        extract_benchmark_tokens(bench_result, token_tracker)
+                        extract_benchmark_tokens(benchmark_result, token_tracker)
                     prepare_environment(source_path=source_path, target_path=target_path,
                                         git_repo=git_repo, git_branch=git_branch,
                                         git_username=git_username, git_token=git_token)
-                    if target_path and bench_result:
+                    if target_path and benchmark_result:
                         from utils.llm_benchmark import save_benchmark_result
-                        save_benchmark_result(bench_result, target_path)
+                        save_benchmark_result(benchmark_result, target_path)
                     ignore_policy = RepositoryIgnorePolicy.from_repository(source_path)
 
                     with dur_tracker.measure(stage="Data Generation", step="Detect Languages"):
@@ -861,19 +861,19 @@ class DataGenerationPipeline:
                             )
                     ignore_policy.log_summary()
             else:
-                bench_result = benchmark_and_configure_concurrency(
+                benchmark_result = benchmark_and_configure_concurrency(
                     dur_tracker=None,
                     override_concurrency=override_concurrency,
                 )
-                if token_tracker and bench_result:
+                if token_tracker and benchmark_result:
                     from utils.token_tracker import extract_benchmark_tokens
-                    extract_benchmark_tokens(bench_result, token_tracker)
+                    extract_benchmark_tokens(benchmark_result, token_tracker)
                 prepare_environment(source_path=source_path, target_path=target_path,
                                     git_repo=git_repo, git_branch=git_branch,
                                     git_username=git_username, git_token=git_token)
-                if target_path and bench_result:
+                if target_path and benchmark_result:
                     from utils.llm_benchmark import save_benchmark_result
-                    save_benchmark_result(bench_result, target_path)
+                    save_benchmark_result(benchmark_result, target_path)
                 ignore_policy = RepositoryIgnorePolicy.from_repository(source_path)
                 languages = detect_languages(source_path, ignore_policy)
                 if code_tracker:
@@ -1019,18 +1019,18 @@ class DataGenerationPipeline:
 
         try:
             from utils.duration_tracker import DurationTracker
-            dur_tr_init = DurationTracker.get_instance()
+            initial_duration_tracker = DurationTracker.get_instance()
         except Exception:
-            dur_tr_init = None
+            initial_duration_tracker = None
 
-        bench_result = benchmark_and_configure_concurrency(
+        benchmark_result = benchmark_and_configure_concurrency(
             target_path=parent_target_path,
-            dur_tracker=dur_tr_init,
+            dur_tracker=initial_duration_tracker,
         )
-        best_concurrency = int(bench_result.get("best_concurrency", 0) or 0)
+        best_concurrency = int(benchmark_result.get("best_concurrency", 0) or 0)
         try:
             from utils.token_tracker import TokenCostTracker, extract_benchmark_tokens
-            extract_benchmark_tokens(bench_result, TokenCostTracker.get_instance())
+            extract_benchmark_tokens(benchmark_result, TokenCostTracker.get_instance())
         except Exception:
             pass
 

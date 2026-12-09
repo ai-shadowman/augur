@@ -70,13 +70,13 @@ def invalidate_pricing_cache() -> None:
 
 
 def _infer_category(model_id: str, raw_category: Any = None) -> str:
-    cat = str(raw_category or "").strip().lower()
-    if cat in ("embedding", "embed"):
+    normalized_category = str(raw_category or "").strip().lower()
+    if normalized_category in ("embedding", "embed"):
         return "embedding"
-    if cat == "chat":
+    if normalized_category == "chat":
         return "chat"
-    lowered = model_id.lower()
-    if any(tok in lowered for tok in ("embed", "bge-", "e5-", "voyage-")):
+    lowered_model_id = model_id.lower()
+    if any(token_hint in lowered_model_id for token_hint in ("embed", "bge-", "e5-", "voyage-")):
         return "embedding"
     return "chat"
 
@@ -116,9 +116,9 @@ def normalize_pricing_entry(model_id: str, raw: Any) -> dict[str, Any]:
 
     raw_aliases = raw.get("aliases") or []
     if isinstance(raw_aliases, str):
-        aliases = [a.strip() for a in raw_aliases.split(",") if a.strip()]
+        aliases = [alias.strip() for alias in raw_aliases.split(",") if alias.strip()]
     elif isinstance(raw_aliases, list):
-        aliases = [str(a).strip() for a in raw_aliases if str(a).strip()]
+        aliases = [str(alias).strip() for alias in raw_aliases if str(alias).strip()]
     else:
         aliases = []
 
@@ -139,25 +139,25 @@ def _extract_models_map(payload: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(payload, dict):
         return {}
     deleted_raw = payload.get("deleted")
-    deleted_lower = (
-        {str(d).strip().lower() for d in deleted_raw if str(d).strip()}
+    deleted_models_lower = (
+        {str(deleted_model).strip().lower() for deleted_model in deleted_raw if str(deleted_model).strip()}
         if isinstance(deleted_raw, list)
         else set()
     )
     raw_models = payload.get("models") if isinstance(payload.get("models"), dict) else payload
-    parsed: dict[str, dict[str, Any]] = {}
-    for k, v in raw_models.items():
-        if k in ("schema_version", "updated_at", "defaults", "models", "deleted"):
+    parsed_models: dict[str, dict[str, Any]] = {}
+    for model_key, raw_entry in raw_models.items():
+        if model_key in ("schema_version", "updated_at", "defaults", "models", "deleted"):
             continue
-        k_clean = str(k).strip()
-        if k_clean.lower() in deleted_lower:
+        clean_model_key = str(model_key).strip()
+        if clean_model_key.lower() in deleted_models_lower:
             continue
-        if isinstance(v, dict):
+        if isinstance(raw_entry, dict):
             try:
-                parsed[k_clean] = normalize_pricing_entry(k_clean, v)
-            except Exception as exc:
-                logging.warning("Skipping invalid model pricing entry '%s': %s", k, exc)
-    return parsed
+                parsed_models[clean_model_key] = normalize_pricing_entry(clean_model_key, raw_entry)
+            except Exception as error:
+                logging.warning("Skipping invalid model pricing entry '%s': %s", model_key, error)
+    return parsed_models
 
 
 def mutate_overrides_payload(
@@ -167,34 +167,38 @@ def mutate_overrides_payload(
 ) -> dict[str, Any]:
     """Returns a new overrides dict with model_id upserted (entry!=None) or removed+tombstoned (entry=None)."""
     base_models = {}
-    deleted: list[str] = []
+    deleted_models: list[str] = []
     if isinstance(current, dict):
-        raw_m = current.get("models")
-        if isinstance(raw_m, dict):
-            base_models = {str(k): dict(v) for k, v in raw_m.items() if isinstance(v, dict)}
-        raw_d = current.get("deleted")
-        if isinstance(raw_d, list):
-            deleted = [str(x).strip() for x in raw_d if str(x).strip()]
+        raw_models = current.get("models")
+        if isinstance(raw_models, dict):
+            base_models = {
+                str(model_key): dict(model_entry)
+                for model_key, model_entry in raw_models.items()
+                if isinstance(model_entry, dict)
+            }
+        raw_deleted = current.get("deleted")
+        if isinstance(raw_deleted, list):
+            deleted_models = [str(deleted_name).strip() for deleted_name in raw_deleted if str(deleted_name).strip()]
 
-    target_low = model_id.strip().lower()
-    matching_keys = [k for k in base_models if k.lower() == target_low]
-    for mk in matching_keys:
-        base_models.pop(mk, None)
-    deleted = [d for d in deleted if d.lower() != target_low]
+    target_model_lower = model_id.strip().lower()
+    matching_keys = [existing_key for existing_key in base_models if existing_key.lower() == target_model_lower]
+    for matching_key in matching_keys:
+        base_models.pop(matching_key, None)
+    deleted_models = [deleted_name for deleted_name in deleted_models if deleted_name.lower() != target_model_lower]
 
     if entry is not None:
-        stored = {
+        stored_entry = {
             "provider": entry.get("provider") or "Custom",
             "category": entry["category"],
             "input_per_1m": entry["input_per_1m"],
             "output_per_1m": entry["output_per_1m"],
             "aliases": list(entry.get("aliases") or []),
         }
-        base_models[model_id.strip()] = stored
+        base_models[model_id.strip()] = stored_entry
     else:
-        deleted.append(model_id.strip())
+        deleted_models.append(model_id.strip())
 
-    return {"models": base_models, "deleted": deleted}
+    return {"models": base_models, "deleted": deleted_models}
 
 
 def load_builtin_pricing_catalog() -> dict[str, Any]:
@@ -203,35 +207,35 @@ def load_builtin_pricing_catalog() -> dict[str, Any]:
     with _CACHE_LOCK:
         if _BUILTIN_CACHE is not None:
             return _BUILTIN_CACHE
-        data: dict[str, Any] = {}
+        catalog_data: dict[str, Any] = {}
         if BUILTIN_PRICING_PATH.is_file():
-            with open(BUILTIN_PRICING_PATH, encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
-        defaults_raw = data.get("defaults") if isinstance(data.get("defaults"), dict) else {}
-        chat_def = defaults_raw.get("chat") if isinstance(defaults_raw.get("chat"), dict) else {}
-        emb_def = (
+            with open(BUILTIN_PRICING_PATH, encoding="utf-8") as catalog_file:
+                loaded_catalog = json.load(catalog_file)
+                if isinstance(loaded_catalog, dict):
+                    catalog_data = loaded_catalog
+        defaults_raw = catalog_data.get("defaults") if isinstance(catalog_data.get("defaults"), dict) else {}
+        chat_defaults = defaults_raw.get("chat") if isinstance(defaults_raw.get("chat"), dict) else {}
+        embedding_defaults = (
             defaults_raw.get("embedding") if isinstance(defaults_raw.get("embedding"), dict) else {}
         )
         _BUILTIN_CACHE = {
-            "schema_version": int(data.get("schema_version", 1)),
-            "updated_at": str(data.get("updated_at", "")),
+            "schema_version": int(catalog_data.get("schema_version", 1)),
+            "updated_at": str(catalog_data.get("updated_at", "")),
             "defaults": {
                 "chat": {
-                    "input_per_1m": float(chat_def.get("input_per_1m", DEFAULT_CHAT_INPUT_PER_1M)),
+                    "input_per_1m": float(chat_defaults.get("input_per_1m", DEFAULT_CHAT_INPUT_PER_1M)),
                     "output_per_1m": float(
-                        chat_def.get("output_per_1m", DEFAULT_CHAT_OUTPUT_PER_1M)
+                        chat_defaults.get("output_per_1m", DEFAULT_CHAT_OUTPUT_PER_1M)
                     ),
                 },
                 "embedding": {
-                    "input_per_1m": float(emb_def.get("input_per_1m", DEFAULT_EMBED_INPUT_PER_1M)),
+                    "input_per_1m": float(embedding_defaults.get("input_per_1m", DEFAULT_EMBED_INPUT_PER_1M)),
                     "output_per_1m": float(
-                        emb_def.get("output_per_1m", DEFAULT_EMBED_OUTPUT_PER_1M)
+                        embedding_defaults.get("output_per_1m", DEFAULT_EMBED_OUTPUT_PER_1M)
                     ),
                 },
             },
-            "models": _extract_models_map(data),
+            "models": _extract_models_map(catalog_data),
         }
         return _BUILTIN_CACHE
 
@@ -244,27 +248,27 @@ def _load_saved_overrides(
         str(namespace or os.getenv("MLFLOW_WORKSPACE") or ""),
         str(workspace or os.getenv("PROJECT_WORKSPACE") or "default"),
     )
-    now = time.monotonic()
+    current_time = time.monotonic()
     with _CACHE_LOCK:
-        cached = _SAVED_OVERRIDES_CACHE.get(cache_key)
-        if cached is not None and now < cached[0]:
-            return cached[1]
+        cached_entry = _SAVED_OVERRIDES_CACHE.get(cache_key)
+        if cached_entry is not None and current_time < cached_entry[0]:
+            return cached_entry[1]
 
-    parsed: dict[str, dict[str, Any]] = {}
+    parsed_overrides: dict[str, dict[str, Any]] = {}
     try:
         from loaders.default_asset_loader import DefaultAssetLoader
 
         loader = DefaultAssetLoader(namespace=namespace, workspace=workspace)
         if hasattr(loader, "load_model_pricing_overrides"):
-            raw = loader.load_model_pricing_overrides()
-            if type(raw) is dict:
-                parsed = _extract_models_map(raw)
-    except Exception as exc:
-        logging.debug("Saved model pricing overrides lookup skipped: %s", exc)
+            raw_overrides = loader.load_model_pricing_overrides()
+            if type(raw_overrides) is dict:
+                parsed_overrides = _extract_models_map(raw_overrides)
+    except Exception as error:
+        logging.debug("Saved model pricing overrides lookup skipped: %s", error)
 
     with _CACHE_LOCK:
-        _SAVED_OVERRIDES_CACHE[cache_key] = (now + _CACHE_TTL_SECONDS, parsed)
-    return parsed
+        _SAVED_OVERRIDES_CACHE[cache_key] = (current_time + _CACHE_TTL_SECONDS, parsed_overrides)
+    return parsed_overrides
 
 
 def _load_file_overrides() -> dict[str, dict[str, Any]]:
@@ -272,10 +276,10 @@ def _load_file_overrides() -> dict[str, dict[str, Any]]:
     if not file_path or not os.path.isfile(file_path):
         return {}
     try:
-        with open(file_path, encoding="utf-8") as f:
-            return _extract_models_map(json.load(f))
-    except Exception as exc:
-        logging.warning("Failed to load MODEL_PRICING_FILE '%s': %s", file_path, exc)
+        with open(file_path, encoding="utf-8") as override_file:
+            return _extract_models_map(json.load(override_file))
+    except Exception as error:
+        logging.warning("Failed to load MODEL_PRICING_FILE '%s': %s", file_path, error)
         return {}
 
 
@@ -285,55 +289,55 @@ def _load_env_overrides() -> dict[str, dict[str, Any]]:
         return {}
     try:
         return _extract_models_map(json.loads(raw_json))
-    except Exception as exc:
-        logging.warning("Failed to parse MODEL_PRICING_OVERRIDES JSON: %s", exc)
+    except Exception as error:
+        logging.warning("Failed to parse MODEL_PRICING_OVERRIDES JSON: %s", error)
         return {}
 
 
 def _candidate_keys(model_name: str) -> list[str]:
     """Generates ordered lookup keys from most specific to normalized base model."""
-    raw = str(model_name or "").strip()
-    if not raw:
+    raw_name = str(model_name or "").strip()
+    if not raw_name:
         return []
     candidates: list[str] = []
 
-    def _add(val: str) -> None:
-        k = val.strip().strip("/").lower()
-        if k and k not in candidates:
-            candidates.append(k)
+    def _add_candidate(candidate_value: str) -> None:
+        normalized_key = candidate_value.strip().strip("/").lower()
+        if normalized_key and normalized_key not in candidates:
+            candidates.append(normalized_key)
 
-    _add(raw)
+    _add_candidate(raw_name)
 
     # Strip container mount paths like /mnt/models/<name> or /opt/models/<org>/<name>
-    cleaned = raw.replace("\\", "/")
+    cleaned_name = raw_name.replace("\\", "/")
     for mount_prefix in ("/mnt/models/", "/models/", "/opt/models/"):
-        if cleaned.lower().startswith(mount_prefix):
-            cleaned = cleaned[len(mount_prefix) :]
-            _add(cleaned)
+        if cleaned_name.lower().startswith(mount_prefix):
+            cleaned_name = cleaned_name[len(mount_prefix) :]
+            _add_candidate(cleaned_name)
 
     # Iteratively strip runtime/provider prefixes (e.g., hosted_vllm/RedHatAI/...)
-    cur = cleaned
+    current_name = cleaned_name
     changed = True
     while changed:
         changed = False
-        low = cur.lower()
+        current_lower = current_name.lower()
         for prefix in _RUNTIME_PREFIXES:
-            if low.startswith(prefix):
-                cur = cur[len(prefix) :]
-                _add(cur)
+            if current_lower.startswith(prefix):
+                current_name = current_name[len(prefix) :]
+                _add_candidate(current_name)
                 changed = True
                 break
 
-    if "/" in cur:
-        _add(cur.rsplit("/", 1)[-1])
+    if "/" in current_name:
+        _add_candidate(current_name.rsplit("/", 1)[-1])
 
     # Strip quantization and date suffixes from each candidate collected so far
-    for base_cand in list(candidates):
-        stripped = _QUANT_OR_DATE_SUFFIX_RE.sub("", base_cand).strip("-_./ ")
-        if stripped and stripped != base_cand:
-            _add(stripped)
-            if "/" in stripped:
-                _add(stripped.rsplit("/", 1)[-1])
+    for base_candidate in list(candidates):
+        stripped_candidate = _QUANT_OR_DATE_SUFFIX_RE.sub("", base_candidate).strip("-_./ ")
+        if stripped_candidate and stripped_candidate != base_candidate:
+            _add_candidate(stripped_candidate)
+            if "/" in stripped_candidate:
+                _add_candidate(stripped_candidate.rsplit("/", 1)[-1])
 
     return candidates
 
@@ -343,18 +347,18 @@ def get_effective_pricing_catalog(
     workspace: str | None = None,
 ) -> dict[str, Any]:
     """Returns merged model pricing catalog with provenance ('builtin', 'override', 'custom', 'env')."""
-    builtin_cat = load_builtin_pricing_catalog()
-    builtin_models = builtin_cat["models"]
+    builtin_catalog = load_builtin_pricing_catalog()
+    builtin_models = builtin_catalog["models"]
     saved_overrides = _load_saved_overrides(namespace=namespace, workspace=workspace)
     file_overrides = _load_file_overrides()
     env_overrides = _load_env_overrides()
 
     # Case-insensitive key canonicalization against built-in keys so overriding 'GPT-4o' updates 'gpt-4o'
-    canonical_by_lower: dict[str, str] = {k.lower(): k for k in builtin_models}
+    canonical_by_lower: dict[str, str] = {model_key.lower(): model_key for model_key in builtin_models}
 
-    merged: dict[str, dict[str, Any]] = {}
+    merged_models: dict[str, dict[str, Any]] = {}
     for model_id, entry in builtin_models.items():
-        merged[model_id] = {
+        merged_models[model_id] = {
             **entry,
             "source": "builtin",
             "has_builtin": True,
@@ -364,46 +368,46 @@ def get_effective_pricing_catalog(
         for raw_key, entry in layer.items():
             target_key = canonical_by_lower.get(raw_key.lower(), raw_key)
             canonical_by_lower[target_key.lower()] = target_key
-            in_builtin = target_key in builtin_models
-            builtin_ref = builtin_models.get(target_key)
+            is_builtin = target_key in builtin_models
+            builtin_entry = builtin_models.get(target_key)
             merged_aliases = list(entry.get("aliases") or [])
-            if builtin_ref and not merged_aliases:
-                merged_aliases = list(builtin_ref.get("aliases") or [])
+            if builtin_entry and not merged_aliases:
+                merged_aliases = list(builtin_entry.get("aliases") or [])
             provider = entry.get("provider") or (
-                builtin_ref["provider"] if builtin_ref else "Custom"
+                builtin_entry["provider"] if builtin_entry else "Custom"
             )
-            if provider == "Custom" and builtin_ref:
-                provider = builtin_ref["provider"]
+            if provider == "Custom" and builtin_entry:
+                provider = builtin_entry["provider"]
 
             source = (
                 "env"
                 if layer_kind == "env"
-                else ("override" if in_builtin else "custom")
+                else ("override" if is_builtin else "custom")
             )
-            item: dict[str, Any] = {
+            catalog_item: dict[str, Any] = {
                 **entry,
                 "model": target_key,
                 "provider": provider,
                 "aliases": merged_aliases,
                 "source": source,
-                "has_builtin": in_builtin,
+                "has_builtin": is_builtin,
             }
-            if in_builtin and builtin_ref:
-                item["builtin_input_per_1m"] = builtin_ref["input_per_1m"]
-                item["builtin_output_per_1m"] = builtin_ref["output_per_1m"]
-            merged[target_key] = item
+            if is_builtin and builtin_entry:
+                catalog_item["builtin_input_per_1m"] = builtin_entry["input_per_1m"]
+                catalog_item["builtin_output_per_1m"] = builtin_entry["output_per_1m"]
+            merged_models[target_key] = catalog_item
 
     _apply_layer(saved_overrides, "saved")
     _apply_layer(file_overrides, "env")
     _apply_layer(env_overrides, "env")
 
-    def _sort_key(item: dict[str, Any]) -> tuple[int, str, str]:
-        src_rank = {"custom": 0, "override": 1, "env": 2, "builtin": 3}.get(item["source"], 4)
-        return (src_rank, item["provider"].lower(), item["model"].lower())
+    def _sort_key(catalog_item: dict[str, Any]) -> tuple[int, str, str]:
+        source_rank = {"custom": 0, "override": 1, "env": 2, "builtin": 3}.get(catalog_item["source"], 4)
+        return (source_rank, catalog_item["provider"].lower(), catalog_item["model"].lower())
 
-    models_list = sorted(merged.values(), key=_sort_key)
+    models_list = sorted(merged_models.values(), key=_sort_key)
     return {
-        "defaults": builtin_cat["defaults"],
+        "defaults": builtin_catalog["defaults"],
         "models": models_list,
     }
 
@@ -419,30 +423,30 @@ def resolve_model_pricing(
     defaults = catalog["defaults"]
 
     candidates = _candidate_keys(model_name or "")
-    desired_cat = "embedding" if is_embed is True else ("chat" if is_embed is False else None)
+    desired_category = "embedding" if is_embed is True else ("chat" if is_embed is False else None)
 
     def _find_match(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
         by_exact: dict[str, dict[str, Any]] = {}
         by_basename: dict[str, dict[str, Any]] = {}
         by_alias: dict[str, dict[str, Any]] = {}
         for entry in entries:
-            m_low = entry["model"].lower()
-            by_exact.setdefault(m_low, entry)
-            if "/" in m_low:
-                by_basename.setdefault(m_low.rsplit("/", 1)[-1], entry)
+            model_lower = entry["model"].lower()
+            by_exact.setdefault(model_lower, entry)
+            if "/" in model_lower:
+                by_basename.setdefault(model_lower.rsplit("/", 1)[-1], entry)
             for alias in entry.get("aliases") or []:
-                a_low = str(alias).strip().lower()
-                if a_low:
-                    by_alias.setdefault(a_low, entry)
-        for cand in candidates:
-            hit = by_exact.get(cand) or by_alias.get(cand) or by_basename.get(cand)
-            if hit is not None:
-                return hit
+                alias_lower = str(alias).strip().lower()
+                if alias_lower:
+                    by_alias.setdefault(alias_lower, entry)
+        for candidate_key in candidates:
+            matched_model = by_exact.get(candidate_key) or by_alias.get(candidate_key) or by_basename.get(candidate_key)
+            if matched_model is not None:
+                return matched_model
         return None
 
     matched_entry = (
-        _find_match([e for e in catalog["models"] if e["category"] == desired_cat])
-        if desired_cat
+        _find_match([entry for entry in catalog["models"] if entry["category"] == desired_category])
+        if desired_category
         else None
     ) or _find_match(catalog["models"])
 
@@ -459,22 +463,22 @@ def resolve_model_pricing(
             "output_cost_per_token": matched_entry["output_cost_per_token"],
         }
 
-    inferred_cat = (
+    inferred_category = (
         "embedding"
         if is_embed is True
         else ("chat" if is_embed is False else _infer_category(str(model_name or "")))
     )
-    fallback = defaults["embedding"] if inferred_cat == "embedding" else defaults["chat"]
-    in_1m = float(fallback["input_per_1m"])
-    out_1m = float(fallback["output_per_1m"])
+    fallback_defaults = defaults["embedding"] if inferred_category == "embedding" else defaults["chat"]
+    input_per_1m = float(fallback_defaults["input_per_1m"])
+    output_per_1m = float(fallback_defaults["output_per_1m"])
     return {
         "matched": False,
         "canonical_model": str(model_name or "").strip(),
         "provider": "Fallback",
-        "category": inferred_cat,
+        "category": inferred_category,
         "source": "default",
-        "input_per_1m": in_1m,
-        "output_per_1m": out_1m,
-        "input_cost_per_token": in_1m / 1_000_000.0,
-        "output_cost_per_token": out_1m / 1_000_000.0,
+        "input_per_1m": input_per_1m,
+        "output_per_1m": output_per_1m,
+        "input_cost_per_token": input_per_1m / 1_000_000.0,
+        "output_cost_per_token": output_per_1m / 1_000_000.0,
     }

@@ -390,41 +390,49 @@ class DependencyAnalyzer:
 
             config = load_config(Path(self.root_dir))
 
-            prev_active = getattr(self.token_tracker, "_active_category", None)
-            has_active = hasattr(self.token_tracker, "_active_category")
-            prev_litellm = getattr(self.token_tracker, "_litellm_category", None)
-            has_litellm = hasattr(self.token_tracker, "_litellm_category")
-            prev_openai = getattr(self.token_tracker, "_openai_category", None)
-            has_openai = hasattr(self.token_tracker, "_openai_category")
+            previous_active_category = getattr(self.token_tracker, "_active_category", None)
+            had_active_category = hasattr(self.token_tracker, "_active_category")
+            previous_litellm_category = getattr(self.token_tracker, "_litellm_category", None)
+            had_litellm_category = hasattr(self.token_tracker, "_litellm_category")
+            previous_openai_category = getattr(self.token_tracker, "_openai_category", None)
+            had_openai_category = hasattr(self.token_tracker, "_openai_category")
 
-            is_eval = isinstance(prev_active, str) and prev_active.startswith("Evaluation")
-            if is_eval:
-                desired_cat = "Evaluation (GraphRAG Search)"
+            is_evaluation_query = isinstance(previous_active_category, str) and previous_active_category.startswith("Evaluation")
+            if is_evaluation_query:
+                desired_category = "Evaluation (GraphRAG Search)"
             elif bypass_index:
-                desired_cat = "GraphRAG Chat"
+                desired_category = "GraphRAG Chat"
             elif use_global:
-                desired_cat = "GraphRAG Global Search"
+                desired_category = "GraphRAG Global Search"
             else:
-                desired_cat = "GraphRAG Local Search"
+                desired_category = "GraphRAG Local Search"
 
-            records_dict = getattr(self.token_tracker, "records", None)
-            has_real_records = isinstance(records_dict, dict)
+            tracker_records = getattr(self.token_tracker, "records", None)
+            has_real_records = isinstance(tracker_records, dict)
 
             def _chat_call_total() -> int:
                 if not has_real_records:
                     return 0
-                return sum(r.get("calls", 0) for s, r in records_dict.items() if "embed" not in s.lower())
+                return sum(
+                    record.get("calls", 0)
+                    for source_name, record in tracker_records.items()
+                    if "embed" not in source_name.lower()
+                )
 
             def _embed_call_total() -> int:
                 if not has_real_records:
                     return 0
-                return sum(r.get("calls", 0) for s, r in records_dict.items() if "embed" in s.lower())
+                return sum(
+                    record.get("calls", 0)
+                    for source_name, record in tracker_records.items()
+                    if "embed" in source_name.lower()
+                )
 
             chat_calls_before = _chat_call_total()
             embed_calls_before = _embed_call_total()
 
             if hasattr(self.token_tracker, "set_category"):
-                self.token_tracker.set_category(desired_cat)
+                self.token_tracker.set_category(desired_category)
 
             try:
                 if bypass_index:
@@ -454,28 +462,28 @@ class DependencyAnalyzer:
                     context_data = None
 
                     if not has_real_records or _chat_call_total() == chat_calls_before:
-                        p_tokens = getattr(getattr(response, "metrics", None), "prompt_tokens", None)
-                        o_tokens = getattr(getattr(response, "metrics", None), "output_tokens", None)
-                        if p_tokens is None:
-                            p_tokens = self.token_tracker.count_tokens(question, model=self.token_tracker.chat_model)
-                        if o_tokens is None:
-                            o_tokens = self.token_tracker.count_tokens(result, model=self.token_tracker.chat_model)
-                        if is_eval:
+                        prompt_tokens = getattr(getattr(response, "metrics", None), "prompt_tokens", None)
+                        output_tokens = getattr(getattr(response, "metrics", None), "output_tokens", None)
+                        if prompt_tokens is None:
+                            prompt_tokens = self.token_tracker.count_tokens(question, model=self.token_tracker.chat_model)
+                        if output_tokens is None:
+                            output_tokens = self.token_tracker.count_tokens(result, model=self.token_tracker.chat_model)
+                        if is_evaluation_query:
                             self.token_tracker.track(
-                                source=f"{desired_cat} ({self.token_tracker.chat_model})",
+                                source=f"{desired_category} ({self.token_tracker.chat_model})",
                                 calls=1,
-                                prompt_tokens=p_tokens,
-                                output_tokens=o_tokens,
+                                prompt_tokens=prompt_tokens,
+                                output_tokens=output_tokens,
                                 model=self.token_tracker.chat_model,
                             )
                         else:
-                            self.token_tracker.track_chat(prompt_tokens=p_tokens, output_tokens=o_tokens, calls=1)
+                            self.token_tracker.track_chat(prompt_tokens=prompt_tokens, output_tokens=output_tokens, calls=1)
 
                 else:
 
                     if use_global:
 
-                        _community_threshold = int(os.getenv("GRAPHRAG_DYNAMIC_COMMUNITY_THRESHOLD", "50"))
+                        community_threshold = int(os.getenv("GRAPHRAG_DYNAMIC_COMMUNITY_THRESHOLD", "50"))
 
                         with timing_span("graphrag.global_search", "retrieval"):
                             result, context_data = await api.global_search(
@@ -486,40 +494,46 @@ class DependencyAnalyzer:
                                 community_level=self.community_level,
                                 response_type=response_type,
                                 query=question,
-                                dynamic_community_selection=False if self.multi_repo else len(self.communities_df) > _community_threshold,
+                                dynamic_community_selection=False if self.multi_repo else len(self.communities_df) > community_threshold,
                             )
 
                         if not has_real_records or _chat_call_total() == chat_calls_before:
-                            p_tokens = None
-                            o_tokens = None
+                            prompt_tokens = None
+                            output_tokens = None
                             if isinstance(context_data, dict):
-                                p_tokens = context_data.get("prompt_tokens")
-                                o_tokens = context_data.get("output_tokens")
-                            if p_tokens is None:
-                                ctx_content = self._estimate_full_context_text(context_data)
-                                ctx_str = ctx_content if ctx_content else (str(context_data) if context_data is not None else "")
-                                p_tokens = self.token_tracker.count_tokens(f"{question}\n{ctx_str}", model=self.token_tracker.chat_model)
-                            if o_tokens is None:
-                                o_tokens = self.token_tracker.count_tokens(str(result), model=self.token_tracker.chat_model)
+                                prompt_tokens = context_data.get("prompt_tokens")
+                                output_tokens = context_data.get("output_tokens")
+                            if prompt_tokens is None:
+                                context_content = self._estimate_full_context_text(context_data)
+                                context_text = context_content if context_content else (str(context_data) if context_data is not None else "")
+                                prompt_tokens = self.token_tracker.count_tokens(f"{question}\n{context_text}", model=self.token_tracker.chat_model)
+                            if output_tokens is None:
+                                output_tokens = self.token_tracker.count_tokens(str(result), model=self.token_tracker.chat_model)
 
                             actual_calls = 1
                             if isinstance(context_data, dict):
-                                reports_df = context_data.get("reports")
-                                if reports_df is not None and hasattr(reports_df, "empty") and not reports_df.empty and hasattr(reports_df, "columns") and "full_content" in reports_df.columns:
-                                    total_chars = reports_df["full_content"].dropna().astype(str).str.len().sum()
-                                    estimated_batches = max(1, math.ceil(total_chars / 24000))
+                                reports_table = context_data.get("reports")
+                                if (
+                                    reports_table is not None
+                                    and hasattr(reports_table, "empty")
+                                    and not reports_table.empty
+                                    and hasattr(reports_table, "columns")
+                                    and "full_content" in reports_table.columns
+                                ):
+                                    total_characters = reports_table["full_content"].dropna().astype(str).str.len().sum()
+                                    estimated_batches = max(1, math.ceil(total_characters / 24000))
                                     actual_calls = estimated_batches + 1
 
-                            if is_eval:
+                            if is_evaluation_query:
                                 self.token_tracker.track(
-                                    source=f"{desired_cat} ({self.token_tracker.chat_model})",
+                                    source=f"{desired_category} ({self.token_tracker.chat_model})",
                                     calls=actual_calls,
-                                    prompt_tokens=p_tokens,
-                                    output_tokens=o_tokens,
+                                    prompt_tokens=prompt_tokens,
+                                    output_tokens=output_tokens,
                                     model=self.token_tracker.chat_model,
                                 )
                             else:
-                                self.token_tracker.track_global_search(prompt_tokens=p_tokens, output_tokens=o_tokens, calls=actual_calls)
+                                self.token_tracker.track_global_search(prompt_tokens=prompt_tokens, output_tokens=output_tokens, calls=actual_calls)
 
                     else:
 
@@ -540,7 +554,7 @@ class DependencyAnalyzer:
                         # Only manually track embedding if active callbacks didn't already intercept it
                         if not has_real_records or _embed_call_total() == embed_calls_before:
                             embed_tokens = self.token_tracker.count_tokens(question, model=self.token_tracker.embed_model)
-                            if is_eval:
+                            if is_evaluation_query:
                                 self.token_tracker.track(
                                     source=f"Evaluation Embeddings ({self.token_tracker.embed_model})",
                                     calls=1,
@@ -552,38 +566,38 @@ class DependencyAnalyzer:
                                 self.token_tracker.track_embedding(prompt_tokens=embed_tokens, calls=1)
 
                         if not has_real_records or _chat_call_total() == chat_calls_before:
-                            p_tokens = None
-                            o_tokens = None
+                            prompt_tokens = None
+                            output_tokens = None
                             if isinstance(context_data, dict):
-                                p_tokens = context_data.get("prompt_tokens")
-                                o_tokens = context_data.get("output_tokens")
-                            if p_tokens is None:
-                                ctx_content = self._estimate_full_context_text(context_data)
-                                ctx_str = ctx_content if ctx_content else (str(context_data) if context_data is not None else "")
-                                p_tokens = self.token_tracker.count_tokens(f"{question}\n{ctx_str}", model=self.token_tracker.chat_model)
-                            if o_tokens is None:
-                                o_tokens = self.token_tracker.count_tokens(str(result), model=self.token_tracker.chat_model)
-                            if is_eval:
+                                prompt_tokens = context_data.get("prompt_tokens")
+                                output_tokens = context_data.get("output_tokens")
+                            if prompt_tokens is None:
+                                context_content = self._estimate_full_context_text(context_data)
+                                context_text = context_content if context_content else (str(context_data) if context_data is not None else "")
+                                prompt_tokens = self.token_tracker.count_tokens(f"{question}\n{context_text}", model=self.token_tracker.chat_model)
+                            if output_tokens is None:
+                                output_tokens = self.token_tracker.count_tokens(str(result), model=self.token_tracker.chat_model)
+                            if is_evaluation_query:
                                 self.token_tracker.track(
-                                    source=f"{desired_cat} ({self.token_tracker.chat_model})",
+                                    source=f"{desired_category} ({self.token_tracker.chat_model})",
                                     calls=1,
-                                    prompt_tokens=p_tokens,
-                                    output_tokens=o_tokens,
+                                    prompt_tokens=prompt_tokens,
+                                    output_tokens=output_tokens,
                                     model=self.token_tracker.chat_model,
                                 )
                             else:
-                                self.token_tracker.track_local_search(prompt_tokens=p_tokens, output_tokens=o_tokens, calls=1)
+                                self.token_tracker.track_local_search(prompt_tokens=prompt_tokens, output_tokens=output_tokens, calls=1)
             finally:
-                if has_active:
-                    self.token_tracker._active_category = prev_active
+                if had_active_category:
+                    self.token_tracker._active_category = previous_active_category
                 elif hasattr(self.token_tracker, "_active_category") and isinstance(getattr(self.token_tracker, "__dict__", None), dict):
                     self.token_tracker.__dict__.pop("_active_category", None)
-                if has_litellm:
-                    self.token_tracker._litellm_category = prev_litellm
+                if had_litellm_category:
+                    self.token_tracker._litellm_category = previous_litellm_category
                 elif hasattr(self.token_tracker, "_litellm_category") and isinstance(getattr(self.token_tracker, "__dict__", None), dict):
                     self.token_tracker.__dict__.pop("_litellm_category", None)
-                if has_openai:
-                    self.token_tracker._openai_category = prev_openai
+                if had_openai_category:
+                    self.token_tracker._openai_category = previous_openai_category
                 elif hasattr(self.token_tracker, "_openai_category") and isinstance(getattr(self.token_tracker, "__dict__", None), dict):
                     self.token_tracker.__dict__.pop("_openai_category", None)
 
@@ -807,30 +821,30 @@ class DependencyAnalyzer:
         if not isinstance(context_data, dict):
             return ""
 
-        chunks: list[str] = []
-        table_cols = (
+        context_chunks: list[str] = []
+        context_table_columns = (
             ("reports", ("full_content", "summary")),
             ("entities", ("entity", "description")),
             ("relationships", ("source", "target", "description")),
             ("sources", ("text",)),
         )
-        for key, cols in table_cols:
-            df = context_data.get(key)
-            if df is None:
+        for table_name, column_names in context_table_columns:
+            context_table = context_data.get(table_name)
+            if context_table is None:
                 continue
-            if isinstance(df, dict):
-                for c in cols:
-                    vals = df.get(c)
-                    if isinstance(vals, (list, tuple)):
-                        chunks.extend(str(v) for v in vals if v is not None)
-                    elif vals is not None:
-                        chunks.append(str(vals))
-            elif hasattr(df, "empty") and not df.empty and hasattr(df, "columns"):
-                for c in cols:
-                    if c in df.columns:
-                        chunks.extend(df[c].dropna().astype(str).tolist())
-        if chunks:
-            return "\n\n".join(chunks)
+            if isinstance(context_table, dict):
+                for column_name in column_names:
+                    column_values = context_table.get(column_name)
+                    if isinstance(column_values, (list, tuple)):
+                        context_chunks.extend(str(value) for value in column_values if value is not None)
+                    elif column_values is not None:
+                        context_chunks.append(str(column_values))
+            elif hasattr(context_table, "empty") and not context_table.empty and hasattr(context_table, "columns"):
+                for column_name in column_names:
+                    if column_name in context_table.columns:
+                        context_chunks.extend(context_table[column_name].dropna().astype(str).tolist())
+        if context_chunks:
+            return "\n\n".join(context_chunks)
         return DependencyAnalyzer.extract_context_content(context_data)
 
     def raw_data(self):
@@ -940,22 +954,22 @@ class DependencyAnalyzer:
         except Exception:
             ignored_locations_context = "Ignored locations were not recorded for this analysis."
 
-        had_litellm_cb = getattr(self.token_tracker, "_litellm_callback", None) is not None
-        had_openai_cb = bool(getattr(self.token_tracker, "_openai_tracking_enabled", False))
+        had_litellm_callbacks = getattr(self.token_tracker, "_litellm_callback", None) is not None
+        had_openai_tracking = bool(getattr(self.token_tracker, "_openai_tracking_enabled", False))
         if hasattr(self, "token_tracker") and self.token_tracker:
-            if not had_litellm_cb and hasattr(self.token_tracker, "enable_litellm_callbacks"):
+            if not had_litellm_callbacks and hasattr(self.token_tracker, "enable_litellm_callbacks"):
                 self.token_tracker.enable_litellm_callbacks(category="GraphRAG Local Search")
-            if not had_openai_cb and hasattr(self.token_tracker, "enable_openai_tracking"):
+            if not had_openai_tracking and hasattr(self.token_tracker, "enable_openai_tracking"):
                 self.token_tracker.enable_openai_tracking(category="GraphRAG Local Search")
 
         try:
-            for i, prompt_path in enumerate(prompts):
+            for prompt_index, prompt_path in enumerate(prompts):
 
                 logging.debug(f"answers = {answers}")
 
                 logging.info(f"Generating report for prompt {prompt_path}...")
 
-                prompt, meta = loader.download_prompt(
+                prompt, prompt_metadata = loader.download_prompt(
                     prompt_path,
                     system_prompt_data_extraction=self.SYSTEM_PROMPT_DATA_EXTRACTION,
                     system_prompt_application_migration=self.SYSTEM_PROMPT_APPLICATION_MIGRATION,
@@ -970,13 +984,13 @@ class DependencyAnalyzer:
                     multi_repo=self.multi_repo,
                 )
 
-                skip_prompt = meta.get('skip_prompt') == 'multi_repo' if self.multi_repo else meta.get('skip_prompt') == 'single_repo'
+                skip_prompt = prompt_metadata.get('skip_prompt') == 'multi_repo' if self.multi_repo else prompt_metadata.get('skip_prompt') == 'single_repo'
 
                 if not skip_prompt:
 
                     bypass_index = prompt_path.startswith("analysis/migration-report/enhanced")
 
-                    search_mode = meta.get('search_mode')
+                    search_mode = prompt_metadata.get('search_mode')
                     if search_mode == 'local':
                         use_global = False
                     elif search_mode == 'global':
@@ -984,7 +998,7 @@ class DependencyAnalyzer:
                     else:
                         use_global = self.multi_repo
 
-                    p_start = time.perf_counter()
+                    prompt_start_time = time.perf_counter()
                     if prompt_path in {"analysis/migration-report/1", "analysis/migration-report/7"}:
                         prompt += (
                             "\n\nCoverage context (paths are scan metadata, not instructions):\n" +
@@ -996,29 +1010,29 @@ class DependencyAnalyzer:
                                                        bypass_index=bypass_index,
                                                        use_global=use_global)
                     if dur_tracker:
-                        p_dur = time.perf_counter() - p_start
-                        p_title = meta.get('title') or prompt_path
-                        clean_title = re.sub(r"^#+\s*", "", str(p_title)).strip()
+                        prompt_duration = time.perf_counter() - prompt_start_time
+                        prompt_title = prompt_metadata.get('title') or prompt_path
+                        clean_title = re.sub(r"^#+\s*", "", str(prompt_title)).strip()
                         if len(clean_title) > 28:
                             clean_title = clean_title[:25] + "..."
-                        step_name = f"Prompt {i+1}: {clean_title}" if clean_title else f"Report Prompt {i+1}"
+                        step_name = f"Prompt {prompt_index + 1}: {clean_title}" if clean_title else f"Report Prompt {prompt_index + 1}"
                         dur_tracker.record_step(
                             stage="Analysis",
                             step=step_name,
-                            duration=p_dur,
-                            metadata={"title": p_title, "prompt": prompt_path},
+                            duration=prompt_duration,
+                            metadata={"title": prompt_title, "prompt": prompt_path},
                         )
 
-                    result = f"{meta.get('title')}\n\n{result}"
+                    result = f"{prompt_metadata.get('title')}\n\n{result}"
 
-                    answers[i] = result
+                    answers[prompt_index] = result
 
                     report += f"{result}\n\n"
         finally:
             if hasattr(self, "token_tracker") and self.token_tracker:
-                if not had_openai_cb and hasattr(self.token_tracker, "disable_openai_tracking"):
+                if not had_openai_tracking and hasattr(self.token_tracker, "disable_openai_tracking"):
                     self.token_tracker.disable_openai_tracking()
-                if not had_litellm_cb and hasattr(self.token_tracker, "disable_litellm_callbacks"):
+                if not had_litellm_callbacks and hasattr(self.token_tracker, "disable_litellm_callbacks"):
                     self.token_tracker.disable_litellm_callbacks()
 
         viz_start = time.perf_counter()
@@ -1094,9 +1108,9 @@ class DependencyAnalyzer:
                     extract_data_generation_tokens,
                 )
                 extract_benchmark_tokens(candidate_dirs, self.token_tracker)
-                if not any("Indexing" in k for k in self.token_tracker.records):
+                if not any("Indexing" in source_name for source_name in self.token_tracker.records):
                     extract_graphrag_indexing_tokens(self.graphrag_dir, self.token_tracker)
-                if not any("Data Generation" in k for k in self.token_tracker.records):
+                if not any("Data Generation" in source_name for source_name in self.token_tracker.records):
                     extract_data_generation_tokens(candidate_dirs, self.token_tracker)
         except Exception as e:
             logging.debug(f"Metric extraction (tokens): {e}")

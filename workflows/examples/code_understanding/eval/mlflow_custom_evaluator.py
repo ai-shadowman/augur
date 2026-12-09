@@ -109,11 +109,11 @@ class MlFlowCustomEvaluator(CustomEvaluator):
             token_tracker = TokenCostTracker.get_instance()
             token_tracker.enable_litellm_callbacks(category="Evaluation (Ground Truth)")
             token_tracker.enable_openai_tracking(category="Evaluation (Judge)")
-        except Exception as e:
-            logging.debug(f"Failed to enable token tracking in MlFlowCustomEvaluator: {e}")
+        except Exception as error:
+            logging.debug(f"Failed to enable token tracking in MlFlowCustomEvaluator: {error}")
 
     @staticmethod
-    def _set_eval_category(category: str) -> None:
+    def _set_evaluation_category(category: str) -> None:
         try:
             from utils.token_tracker import TokenCostTracker
             TokenCostTracker.get_instance().set_category(category)
@@ -139,32 +139,39 @@ class MlFlowCustomEvaluator(CustomEvaluator):
         return f"openai:/{judge_id}"
 
     @classmethod
-    def _has_valid_dataframe_scores(cls, df: pd.DataFrame | None) -> bool:
-        """Return True if df contains at least one non-NaN numeric score across the /v1/score columns."""
-        if df is None or df.empty:
+    def _has_valid_dataframe_scores(cls, evaluation_dataframe: pd.DataFrame | None) -> bool:
+        """Return True if evaluation_dataframe contains at least one non-NaN numeric score across the /v1/score columns."""
+        if evaluation_dataframe is None or evaluation_dataframe.empty:
             return False
-        score_cols = [cols[0] for cols in cls._METRIC_SCORE_COLS.values() if cols[0] in df.columns]
-        if not score_cols:
+        score_columns = [
+            column_pair[0]
+            for column_pair in cls._METRIC_SCORE_COLS.values()
+            if column_pair[0] in evaluation_dataframe.columns
+        ]
+        if not score_columns:
             return False
-        return any(pd.to_numeric(df[col], errors="coerce").notna().any() for col in score_cols)
+        return any(
+            pd.to_numeric(evaluation_dataframe[column_name], errors="coerce").notna().any()
+            for column_name in score_columns
+        )
 
     @classmethod
     def _has_valid_metric_scores(cls, metrics: dict | None) -> bool:
         """Return True if a single-sample metrics dict contains at least one valid numeric score."""
         if not metrics or not isinstance(metrics, dict):
             return False
-        for k, v in metrics.items():
-            if ("/v1/" in k or k in cls._METRIC_SCORE_COLS) and isinstance(v, (int, float)):
-                if not math.isnan(float(v)):
+        for metric_name, metric_value in metrics.items():
+            if ("/v1/" in metric_name or metric_name in cls._METRIC_SCORE_COLS) and isinstance(metric_value, (int, float)):
+                if not math.isnan(float(metric_value)):
                     return True
         return False
 
-    def _apply_basic_judge_fallback_df(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Populates /v1/score and /v1/justification columns on df using BasicCustomEvaluator."""
+    def _apply_basic_judge_fallback_df(self, evaluation_dataframe: pd.DataFrame) -> pd.DataFrame:
+        """Populates /v1/score and /v1/justification columns on evaluation_dataframe using BasicCustomEvaluator."""
         logging.warning(
             "mlflow.evaluate() returned all-NaN scores; falling back to BasicCustomEvaluator (LiteLLM judge scoring)..."
         )
-        basic_eval = BasicCustomEvaluator()
+        basic_evaluator = BasicCustomEvaluator()
         try:
             from utils.token_tracker import TokenCostTracker
             TokenCostTracker.get_instance().set_category("Evaluation (Judge)")
@@ -172,20 +179,20 @@ class MlFlowCustomEvaluator(CustomEvaluator):
             pass
 
         scored_rows = [
-            basic_eval.score_answer(
-                question=str(row.get("inputs", row.get("question", ""))),
-                reference=str(row.get("targets", row.get("reference", ""))),
-                actual=str(row.get("predictions", row.get("answer", ""))),
+            basic_evaluator.score_answer(
+                question=str(dataset_row.get("inputs", dataset_row.get("question", ""))),
+                reference=str(dataset_row.get("targets", dataset_row.get("reference", ""))),
+                actual=str(dataset_row.get("predictions", dataset_row.get("answer", ""))),
             )
-            for _, row in df.iterrows()
+            for _, dataset_row in evaluation_dataframe.iterrows()
         ]
-        scored_df = pd.DataFrame(scored_rows, index=df.index)
-        for metric_key, (score_col, just_col) in self._METRIC_SCORE_COLS.items():
-            if metric_key in scored_df.columns:
-                df[score_col] = scored_df[metric_key]
-            if "reasoning" in scored_df.columns:
-                df[just_col] = scored_df["reasoning"]
-        return df
+        scored_dataframe = pd.DataFrame(scored_rows, index=evaluation_dataframe.index)
+        for metric_key, (score_column, justification_column) in self._METRIC_SCORE_COLS.items():
+            if metric_key in scored_dataframe.columns:
+                evaluation_dataframe[score_column] = scored_dataframe[metric_key]
+            if "reasoning" in scored_dataframe.columns:
+                evaluation_dataframe[justification_column] = scored_dataframe["reasoning"]
+        return evaluation_dataframe
 
     def _ground_truth_answer(self, input: str, graphrag_source_dir: str = "") -> str:
         """Generates a reference answer using GROUND_TRUTH_LLM via LiteLLM.
@@ -195,7 +202,7 @@ class MlFlowCustomEvaluator(CustomEvaluator):
         from litellm import completion
 
         repo_context = build_repo_context(graphrag_source_dir)
-        self._set_eval_category("Evaluation (Ground Truth)")
+        self._set_evaluation_category("Evaluation (Ground Truth)")
 
         try:
             response = completion(
@@ -239,7 +246,7 @@ class MlFlowCustomEvaluator(CustomEvaluator):
 
             analyzer = DependencyAnalyzer(root_dir=graphrag_source_dir, git_slug=git_slug or "", multi_repo=multi_repo)
 
-            self._set_eval_category("Evaluation (GraphRAG Search)")
+            self._set_evaluation_category("Evaluation (GraphRAG Search)")
             actual_answer, context_data = asyncio.run(analyzer.query_with_llm(input, include_context=True))
 
             context_str = DependencyAnalyzer.extract_context_content(context_data)
@@ -277,7 +284,7 @@ class MlFlowCustomEvaluator(CustomEvaluator):
                 if pipeline_run_id else {}
             )
             try:
-                self._set_eval_category("Evaluation (Judge)")
+                self._set_evaluation_category("Evaluation (Judge)")
                 with mlflow.start_run(
                     experiment_id=experiment.experiment_id, run_name=self._RUN_NAME, tags=eval_tags
                 ):
@@ -360,46 +367,50 @@ class MlFlowCustomEvaluator(CustomEvaluator):
 
         from utils import code_utils
 
-        df = pd.read_csv(eval_dataset_file)
+        dataset_dataframe = pd.read_csv(eval_dataset_file)
 
         analyzer = DependencyAnalyzer(root_dir=graphrag_source_dir, git_slug=git_slug or "", multi_repo=multi_repo)
 
-        df["inputs"] = df["question"].astype(str) + "\n\n**Example format:**\n" + df["one_shot_example"].astype(str)
-
-        df["targets"] = df["inputs"].apply(
-            lambda t: self._ground_truth_answer(t, graphrag_source_dir)
+        dataset_dataframe["inputs"] = (
+            dataset_dataframe["question"].astype(str)
+            + "\n\n**Example format:**\n"
+            + dataset_dataframe["one_shot_example"].astype(str)
         )
 
-        def _query(row):
+        dataset_dataframe["targets"] = dataset_dataframe["inputs"].apply(
+            lambda prompt_text: self._ground_truth_answer(prompt_text, graphrag_source_dir)
+        )
 
-            input_text = row["inputs"]
+        def _query(dataset_row):
 
-            global_val = row.get("global_query", False)
-            use_global = bool(global_val) if pd.notna(global_val) else False
+            input_text = dataset_row["inputs"]
+
+            raw_global_flag = dataset_row.get("global_query", False)
+            use_global = bool(raw_global_flag) if pd.notna(raw_global_flag) else False
 
             try:
-                self._set_eval_category("Evaluation (GraphRAG Search)")
+                self._set_evaluation_category("Evaluation (GraphRAG Search)")
                 answer, context_data = asyncio.run(analyzer.query_with_llm(input_text, include_context=True, use_global=use_global))
 
-                context_str = DependencyAnalyzer.extract_context_content(context_data)
+                context_text = DependencyAnalyzer.extract_context_content(context_data)
 
-            except Exception as e:
+            except Exception as error:
 
-                logging.error(f"GraphRAG query failed: {e}")
+                logging.error(f"GraphRAG query failed: {error}")
 
-                answer = f"ERROR: {e}"
+                answer = f"ERROR: {error}"
 
-                context_str = ""
+                context_text = ""
 
-            return pd.Series({"predictions": answer, "context": context_str})
+            return pd.Series({"predictions": answer, "context": context_text})
 
-        results = df.apply(_query, axis=1)
+        query_results = dataset_dataframe.apply(_query, axis=1)
 
-        df["predictions"] = results["predictions"]
+        dataset_dataframe["predictions"] = query_results["predictions"]
 
-        df["context"] = results["context"]
+        dataset_dataframe["context"] = query_results["context"]
 
-        eval_data = df[["inputs", "targets", "predictions", "context"]]
+        evaluation_inputs = dataset_dataframe[["inputs", "targets", "predictions", "context"]]
 
         judge_model = self._judge_model_uri()
 
@@ -415,21 +426,21 @@ class MlFlowCustomEvaluator(CustomEvaluator):
 
         slug = git_slug or code_utils.generate_slug_from_repo(git_repo, git_branch)
 
-        _eval_tags = {"category": "evaluation", "git_slug": slug, "multi_repo": str(multi_repo)}
+        evaluation_tags = {"category": "evaluation", "git_slug": slug, "multi_repo": str(multi_repo)}
         pipeline_run_id = get_pipeline_run_id()
         if pipeline_run_id:
-            _eval_tags.update(pipeline_run_id=pipeline_run_id, kfp_run_id=pipeline_run_id)
+            evaluation_tags.update(pipeline_run_id=pipeline_run_id, kfp_run_id=pipeline_run_id)
 
         if mlflow.active_run():
             mlflow.end_run()
 
-        eval_results = None
+        evaluation_results_table = None
         try:
-            self._set_eval_category("Evaluation (Judge)")
-            with mlflow.start_run(experiment_id=experiment.experiment_id, tags=_eval_tags):
+            self._set_evaluation_category("Evaluation (Judge)")
+            with mlflow.start_run(experiment_id=experiment.experiment_id, tags=evaluation_tags):
 
                 results = mlflow.evaluate(
-                    data=eval_data,
+                    data=evaluation_inputs,
                     predictions="predictions",
                     targets="targets",
                     extra_metrics=[
@@ -440,32 +451,32 @@ class MlFlowCustomEvaluator(CustomEvaluator):
                     ],
                 )
 
-                eval_results = load_evaluation_results(results, self._EXPERIMENT_NAME, _eval_tags)
+                evaluation_results_table = load_evaluation_results(results, self._EXPERIMENT_NAME, evaluation_tags)
 
             logging.info(f"MLflow batch evaluation complete: {results.metrics}")
-        except Exception as eval_err:
-            logging.warning(f"mlflow.evaluate() failed during batch evaluation: {eval_err}")
+        except Exception as evaluation_error:
+            logging.warning(f"mlflow.evaluate() failed during batch evaluation: {evaluation_error}")
 
-        if eval_results is not None:
+        if evaluation_results_table is not None:
 
-            for col in eval_results.columns:
+            for column_name in evaluation_results_table.columns:
 
-                if col not in ("inputs", "targets", "predictions"):
+                if column_name not in ("inputs", "targets", "predictions"):
 
-                    df[col] = eval_results[col].values
+                    dataset_dataframe[column_name] = evaluation_results_table[column_name].values
 
         else:
 
             logging.info("MLflow eval_results_table not available; metric scores will not be captured from MLflow.")
 
-        if not self._has_valid_dataframe_scores(df):
-            df = self._apply_basic_judge_fallback_df(df)
+        if not self._has_valid_dataframe_scores(dataset_dataframe):
+            dataset_dataframe = self._apply_basic_judge_fallback_df(dataset_dataframe)
 
-        df["answer"] = df["predictions"]
+        dataset_dataframe["answer"] = dataset_dataframe["predictions"]
 
-        df = df.rename(columns={"targets": "reference"})
+        dataset_dataframe = dataset_dataframe.rename(columns={"targets": "reference"})
 
-        df = df.drop(columns=["inputs", "predictions", "reference_answer"], errors="ignore")
+        dataset_dataframe = dataset_dataframe.drop(columns=["inputs", "predictions", "reference_answer"], errors="ignore")
 
         artifact_path = DefaultAssetLoader.get_log_results_artifact_path(
 
@@ -477,16 +488,16 @@ class MlFlowCustomEvaluator(CustomEvaluator):
 
         )
 
-        df["git_slug"] = slug
+        dataset_dataframe["git_slug"] = slug
 
         result_file = os.path.join(tempfile.gettempdir(), f"code_understanding_results_{slug}.csv")
 
-        df.to_csv(result_file, index=False)
+        dataset_dataframe.to_csv(result_file, index=False)
 
         DefaultAssetLoader().log_results(
             result_file,
             artifact_path=artifact_path,
-            tags=_eval_tags,
+            tags=evaluation_tags,
         )
 
-        return df
+        return dataset_dataframe

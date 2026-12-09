@@ -10,13 +10,13 @@ const APP_JS_PATH = path.resolve(__dirname, "..", "static", "app.js");
 const INDEX_HTML_PATH = path.resolve(__dirname, "..", "static", "index.html");
 const APP_JS_SOURCE = fs.readFileSync(APP_JS_PATH, "utf8");
 
-const flush = () => new Promise((r) => setImmediate(r));
+const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function makeEl(id = "", hidden = false) {
+function createMockElement(id = "", hidden = false) {
   const classes = new Set(hidden ? ["hidden"] : []);
   const listeners = new Map();
-  let html = "";
-  const el = {
+  let htmlContent = "";
+  const element = {
     id,
     value: "",
     checked: false,
@@ -32,15 +32,15 @@ function makeEl(id = "", hidden = false) {
     className: "",
     onclick: null,
     classList: {
-      add: (...c) => c.forEach((x) => classes.add(x)),
-      remove: (...c) => c.forEach((x) => classes.delete(x)),
-      contains: (c) => classes.has(c),
-      toggle: (c, f) =>
-        f === undefined
-          ? classes.has(c)
-            ? (classes.delete(c), false)
-            : (classes.add(c), true)
-          : (f ? classes.add(c) : classes.delete(c), Boolean(f)),
+      add: (...classNames) => classNames.forEach((className) => classes.add(className)),
+      remove: (...classNames) => classNames.forEach((className) => classes.delete(className)),
+      contains: (className) => classes.has(className),
+      toggle: (className, force) =>
+        force === undefined
+          ? classes.has(className)
+            ? (classes.delete(className), false)
+            : (classes.add(className), true)
+          : (force ? classes.add(className) : classes.delete(className), Boolean(force)),
     },
     focus() {},
     blur() {},
@@ -48,32 +48,32 @@ function makeEl(id = "", hidden = false) {
     removeAttribute() {},
     appendChild() {},
     remove() {},
-    addEventListener(t, fn) {
-      (listeners.get(t) || listeners.set(t, []).get(t)).push(fn);
+    addEventListener(eventType, listener) {
+      (listeners.get(eventType) || listeners.set(eventType, []).get(eventType)).push(listener);
     },
-    dispatchEvent(e) {
-      (listeners.get(e.type) || []).forEach((fn) => fn(e));
+    dispatchEvent(event) {
+      (listeners.get(event.type) || []).forEach((listener) => listener(event));
     },
     click() {
-      el.onclick?.({ target: el });
-      el.dispatchEvent({ type: "click", target: el, preventDefault() {}, stopPropagation() {} });
+      element.onclick?.({ target: element });
+      element.dispatchEvent({ type: "click", target: element, preventDefault() {}, stopPropagation() {} });
     },
     querySelector: () => null,
     querySelectorAll: () => [],
     get innerHTML() {
-      return html;
+      return htmlContent;
     },
-    set innerHTML(v) {
-      html = String(v ?? "");
+    set innerHTML(newValue) {
+      htmlContent = String(newValue ?? "");
     },
     get textContent() {
-      return html.replace(/<[^>]+>/g, "");
+      return htmlContent.replace(/<[^>]+>/g, "");
     },
-    set textContent(v) {
-      html = String(v ?? "");
+    set textContent(newValue) {
+      htmlContent = String(newValue ?? "");
     },
   };
-  return el;
+  return element;
 }
 
 const HIDDEN_IDS = new Set([
@@ -94,38 +94,38 @@ const HIDDEN_IDS = new Set([
 ]);
 
 async function createPricingApp(initialModels) {
-  const els = new Map();
-  const $ = (id) => els.get(id) || els.set(id, makeEl(id, HIDDEN_IDS.has(id))).get(id);
+  const elementsById = new Map();
+  const $ = (id) => elementsById.get(id) || elementsById.set(id, createMockElement(id, HIDDEN_IDS.has(id))).get(id);
   $("pricing-category").value = "all";
   $("pricing-type").value = "chat";
-  const shell = makeEl("cu-shell");
+  const shell = createMockElement("cu-shell");
   let models = [...initialModels];
   const calls = [];
 
-  const fetch = async (url, opts = {}) => {
-    const method = opts.method || "GET";
-    calls.push({ method, url, body: opts.body ? JSON.parse(opts.body) : null });
-    if (url === "api/status") return mkResp({ ok: true, namespace: "demo" });
-    if (url === "api/namespaces") return mkResp({ namespaces: ["demo"], current: "demo" });
-    if (url === "api/indexes") return mkResp({ repos: [], indexes: [], queryable: [] });
-    if (url === "api/v2/pipelines/runs") return mkResp({ runs: [] });
+  const fetch = async (url, options = {}) => {
+    const method = options.method || "GET";
+    calls.push({ method, url, body: options.body ? JSON.parse(options.body) : null });
+    if (url === "api/status") return buildMockResponse({ ok: true, namespace: "demo" });
+    if (url === "api/namespaces") return buildMockResponse({ namespaces: ["demo"], current: "demo" });
+    if (url === "api/indexes") return buildMockResponse({ repos: [], indexes: [], queryable: [] });
+    if (url === "api/v2/pipelines/runs") return buildMockResponse({ runs: [] });
     if (url === "api/v2/model-pricing" && method === "GET") {
-      return mkResp({
+      return buildMockResponse({
         defaults: { chat: { input_per_1m: 2.0, output_per_1m: 8.0 }, embedding: { input_per_1m: 0.2, output_per_1m: 0.0 } },
         models,
       });
     }
     if (url === "api/v2/model-pricing" && method === "POST") {
-      const payload = JSON.parse(opts.body);
-      const idx = models.findIndex((m) => m.model.toLowerCase() === payload.model.toLowerCase());
-      if (idx >= 0) {
-        const prev = models[idx];
-        models[idx] = {
-          ...prev,
+      const payload = JSON.parse(options.body);
+      const existingIndex = models.findIndex((modelEntry) => modelEntry.model.toLowerCase() === payload.model.toLowerCase());
+      if (existingIndex >= 0) {
+        const previousEntry = models[existingIndex];
+        models[existingIndex] = {
+          ...previousEntry,
           ...payload,
-          source: prev.has_builtin ? "override" : "custom",
-          builtin_input_per_1m: prev.has_builtin ? (prev.builtin_input_per_1m ?? prev.input_per_1m) : undefined,
-          builtin_output_per_1m: prev.has_builtin ? (prev.builtin_output_per_1m ?? prev.output_per_1m) : undefined,
+          source: previousEntry.has_builtin ? "override" : "custom",
+          builtin_input_per_1m: previousEntry.has_builtin ? (previousEntry.builtin_input_per_1m ?? previousEntry.input_per_1m) : undefined,
+          builtin_output_per_1m: previousEntry.has_builtin ? (previousEntry.builtin_output_per_1m ?? previousEntry.output_per_1m) : undefined,
         };
       } else {
         models.unshift({
@@ -134,27 +134,27 @@ async function createPricingApp(initialModels) {
           has_builtin: false,
         });
       }
-      return mkResp({
+      return buildMockResponse({
         defaults: { chat: { input_per_1m: 2.0, output_per_1m: 8.0 }, embedding: { input_per_1m: 0.2, output_per_1m: 0.0 } },
         models,
       });
     }
     if (url.startsWith("api/v2/model-pricing?") && method === "DELETE") {
-      const target = new URL(`http://localhost/${url}`).searchParams.get("model");
-      const idx = models.findIndex((m) => m.model === target);
-      if (idx >= 0) {
-        if (models[idx].has_builtin) {
-          models[idx] = {
-            ...models[idx],
-            input_per_1m: models[idx].builtin_input_per_1m ?? 2.5,
-            output_per_1m: models[idx].builtin_output_per_1m ?? 10.0,
+      const targetModel = new URL(`http://localhost/${url}`).searchParams.get("model");
+      const existingIndex = models.findIndex((modelEntry) => modelEntry.model === targetModel);
+      if (existingIndex >= 0) {
+        if (models[existingIndex].has_builtin) {
+          models[existingIndex] = {
+            ...models[existingIndex],
+            input_per_1m: models[existingIndex].builtin_input_per_1m ?? 2.5,
+            output_per_1m: models[existingIndex].builtin_output_per_1m ?? 10.0,
             source: "builtin",
           };
         } else {
-          models.splice(idx, 1);
+          models.splice(existingIndex, 1);
         }
       }
-      return mkResp({
+      return buildMockResponse({
         defaults: { chat: { input_per_1m: 2.0, output_per_1m: 8.0 }, embedding: { input_per_1m: 0.2, output_per_1m: 0.0 } },
         models,
       });
@@ -162,7 +162,7 @@ async function createPricingApp(initialModels) {
     throw new Error(`Unexpected fetch: ${method} ${url}`);
   };
 
-  function mkResp(body, status = 200) {
+  function buildMockResponse(body, status = 200) {
     return {
       ok: status < 300,
       status,
@@ -175,11 +175,11 @@ async function createPricingApp(initialModels) {
     cookie: "",
     hidden: false,
     title: "",
-    body: makeEl("body"),
+    body: createMockElement("body"),
     getElementById: $,
-    createElement: (t) => makeEl(t),
+    createElement: (tagName) => createMockElement(tagName),
     addEventListener() {},
-    querySelector: (s) => (s === ".cu-shell" ? shell : null),
+    querySelector: (selector) => (selector === ".cu-shell" ? shell : null),
     querySelectorAll: () => [],
   };
 
@@ -199,14 +199,14 @@ async function createPricingApp(initialModels) {
   sandbox.window.location = { protocol: "http:", href: "http://localhost:8080/", origin: "http://localhost:8080", replace() {} };
   sandbox.window.parent = sandbox;
 
-  const ctx = vm.createContext(sandbox);
-  vm.runInContext(APP_JS_SOURCE, ctx, { filename: APP_JS_PATH });
+  const vmContext = vm.createContext(sandbox);
+  vm.runInContext(APP_JS_SOURCE, vmContext, { filename: APP_JS_PATH });
   await flush();
   await flush();
 
   const exported = vm.runInContext(
     "({ state, showTab, loadModelPricing, renderModelPricing, openPricingModal, saveModelPricing, removeOrResetModelPricing })",
-    ctx,
+    vmContext,
   );
   return { ...exported, $, calls };
 }
@@ -297,7 +297,7 @@ test("Model Pricing tab loads catalog, filters rows, adds custom models, overrid
   assert.match(app.$("pricing-list").innerHTML, /Custom/);
 
   // Override built-in openai/gpt-oss-120b
-  app.openPricingModal(app.state.modelPricing.find((m) => m.model === "openai/gpt-oss-120b"));
+  app.openPricingModal(app.state.modelPricing.find((modelEntry) => modelEntry.model === "openai/gpt-oss-120b"));
   assert.equal(app.$("pricing-model-id").disabled, true);
   app.$("pricing-input").value = "0.25";
   app.$("pricing-output").value = "0.95";
@@ -306,14 +306,14 @@ test("Model Pricing tab loads catalog, filters rows, adds custom models, overrid
 
   // Reset overridden built-in model back to factory default
   await app.removeOrResetModelPricing("openai/gpt-oss-120b");
-  const ossAfterReset = app.state.modelPricing.find((m) => m.model === "openai/gpt-oss-120b");
-  assert.equal(ossAfterReset.source, "builtin");
-  assert.equal(ossAfterReset.input_per_1m, 0.15);
+  const modelAfterReset = app.state.modelPricing.find((modelEntry) => modelEntry.model === "openai/gpt-oss-120b");
+  assert.equal(modelAfterReset.source, "builtin");
+  assert.equal(modelAfterReset.input_per_1m, 0.15);
 
   // Delete custom model
   await app.removeOrResetModelPricing("RedHatAI/granite-custom-8b");
   assert.equal(
-    app.state.modelPricing.some((m) => m.model === "RedHatAI/granite-custom-8b"),
+    app.state.modelPricing.some((modelEntry) => modelEntry.model === "RedHatAI/granite-custom-8b"),
     false,
   );
 });

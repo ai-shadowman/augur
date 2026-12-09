@@ -28,21 +28,21 @@ def _is_called_from_litellm() -> bool:
     """Return True if any active caller frame belongs to litellm."""
     frame = sys._getframe(1) if hasattr(sys, "_getframe") else None
     while frame is not None:
-        mod_name = frame.f_globals.get("__name__") or ""
-        if mod_name == "litellm" or mod_name.startswith("litellm."):
+        module_name = frame.f_globals.get("__name__") or ""
+        if module_name == "litellm" or module_name.startswith("litellm."):
             return True
         frame = frame.f_back
     return False
 
 
-def _format_embed_source(cat: str, model: str) -> str:
+def _format_embed_source(category: str, model_name: str) -> str:
     """Normalizes embedding source labels across GraphRAG search and Evaluation categories."""
-    if cat in ("GraphRAG Local Search", "GraphRAG Global Search", "GraphRAG Chat", "GraphRAG"):
-        return f"GraphRAG Embeddings ({model})"
-    if cat.startswith("Evaluation"):
-        return f"Evaluation Embeddings ({model})"
-    prefix = cat if "Embeddings" in cat else f"{cat} Embeddings"
-    return f"{prefix} ({model})"
+    if category in ("GraphRAG Local Search", "GraphRAG Global Search", "GraphRAG Chat", "GraphRAG"):
+        return f"GraphRAG Embeddings ({model_name})"
+    if category.startswith("Evaluation"):
+        return f"Evaluation Embeddings ({model_name})"
+    prefix = category if "Embeddings" in category else f"{category} Embeddings"
+    return f"{prefix} ({model_name})"
 
 
 
@@ -163,10 +163,10 @@ class TokenCostTracker:
         if not HAS_LITELLM or litellm is None or isinstance(litellm, _MagicMock):
             return
 
-        def _spec(in_cost: float, out_cost: float) -> Dict[str, Any]:
+        def _build_litellm_model_spec(input_cost: float, output_cost: float) -> Dict[str, Any]:
             return {
-                "input_cost_per_token": in_cost,
-                "output_cost_per_token": out_cost,
+                "input_cost_per_token": input_cost,
+                "output_cost_per_token": output_cost,
                 "cache_creation_input_token_cost": 0.0,
                 "cache_read_input_token_cost": 0.0,
                 "litellm_provider": "openai",
@@ -175,15 +175,17 @@ class TokenCostTracker:
         model_dict: Dict[str, Dict[str, Any]] = {}
         try:
             for entry in get_effective_pricing_catalog().get("models", []):
-                spec = _spec(entry["input_cost_per_token"], entry["output_cost_per_token"])
-                model_dict[entry["model"]] = spec
+                model_spec = _build_litellm_model_spec(
+                    entry["input_cost_per_token"], entry["output_cost_per_token"]
+                )
+                model_dict[entry["model"]] = model_spec
                 for alias in entry.get("aliases") or []:
-                    model_dict.setdefault(alias, spec)
-        except Exception as e:
-            logging.debug(f"Failed to build catalog map for litellm: {e}")
+                    model_dict.setdefault(alias, model_spec)
+        except Exception as error:
+            logging.debug(f"Failed to build catalog map for litellm: {error}")
 
-        model_dict[self.chat_model] = _spec(self.chat_prompt_price, self.chat_output_price)
-        model_dict[self.embed_model] = _spec(self.embed_prompt_price, self.embed_output_price)
+        model_dict[self.chat_model] = _build_litellm_model_spec(self.chat_prompt_price, self.chat_output_price)
+        model_dict[self.embed_model] = _build_litellm_model_spec(self.embed_prompt_price, self.embed_output_price)
 
         try:
             if hasattr(litellm, "suppress_debug_info"):
@@ -192,8 +194,8 @@ class TokenCostTracker:
                 litellm.register_model(model_dict)
             if hasattr(litellm, "model_cost") and isinstance(litellm.model_cost, dict):
                 litellm.model_cost.update(model_dict)
-        except Exception as e:
-            logging.debug(f"Failed to register models in litellm: {e}")
+        except Exception as error:
+            logging.debug(f"Failed to register models in litellm: {error}")
 
     def count_tokens(self, text: str, model: Optional[str] = None) -> int:
         """Counts tokens for the provided text using LiteLLM."""
@@ -227,12 +229,12 @@ class TokenCostTracker:
     ) -> float:
         """Calculates estimated cost for prompt and output tokens using the offline pricing catalog."""
         target_model = model or self.chat_model
-        target_base = str(target_model).split("/")[-1]
-        embed_base = str(self.embed_model).split("/")[-1]
-        chat_base = str(self.chat_model).split("/")[-1]
+        target_basename = str(target_model).split("/")[-1]
+        embed_basename = str(self.embed_model).split("/")[-1]
+        chat_basename = str(self.chat_model).split("/")[-1]
         matches_embed_model = (
             target_model == self.embed_model
-            or (bool(embed_base) and embed_base != chat_base and target_base == embed_base)
+            or (bool(embed_basename) and embed_basename != chat_basename and target_basename == embed_basename)
         )
         is_embed = matches_embed_model or ("embed" in str(target_model).lower())
 
@@ -245,11 +247,11 @@ class TokenCostTracker:
             )
 
         # 2. Offline model pricing catalog + saved/env/file overrides
-        resolved = resolve_model_pricing(target_model, is_embed=is_embed)
-        if resolved["matched"]:
+        resolved_pricing = resolve_model_pricing(target_model, is_embed=is_embed)
+        if resolved_pricing["matched"]:
             return float(
-                (prompt_tokens * resolved["input_cost_per_token"])
-                + (output_tokens * resolved["output_cost_per_token"])
+                (prompt_tokens * resolved_pricing["input_cost_per_token"])
+                + (output_tokens * resolved_pricing["output_cost_per_token"])
             )
 
         # 3. Tracker-level explicit price fallback if configured
@@ -268,16 +270,16 @@ class TokenCostTracker:
                     prompt_tokens=prompt_tokens,
                     completion_tokens=output_tokens,
                 )
-                total = float(prompt_cost + completion_cost)
-                if total > 0.0:
-                    return total
-            except Exception as e:
-                logging.debug(f"litellm.cost_per_token error for model {target_model}: {e}")
+                total_cost = float(prompt_cost + completion_cost)
+                if total_cost > 0.0:
+                    return total_cost
+            except Exception as error:
+                logging.debug(f"litellm.cost_per_token error for model {target_model}: {error}")
 
         # 5. Catalog default fallback ($2/$8 per 1M chat, $0.20 per 1M embedding)
         return float(
-            (prompt_tokens * resolved["input_cost_per_token"])
-            + (output_tokens * resolved["output_cost_per_token"])
+            (prompt_tokens * resolved_pricing["input_cost_per_token"])
+            + (output_tokens * resolved_pricing["output_cost_per_token"])
         )
 
     def track(
@@ -433,15 +435,15 @@ class TokenCostTracker:
             divider_dash,
         ]
 
-        def get_source_stage_order(src: str) -> int:
-            src_lower = src.lower()
-            if "guidellm" in src_lower or "benchmark" in src_lower:
+        def get_source_stage_order(source_name: str) -> int:
+            source_lower = source_name.lower()
+            if "guidellm" in source_lower or "benchmark" in source_lower:
                 return 0
-            if "data generation" in src_lower:
+            if "data generation" in source_lower:
                 return 1
-            if "indexing" in src_lower:
+            if "indexing" in source_lower:
                 return 2
-            if "evaluation" in src_lower:
+            if "evaluation" in source_lower:
                 return 3
             return 4
 
@@ -479,7 +481,7 @@ class TokenCostTracker:
 
     def to_dict(self) -> Dict[str, Any]:
         """Serializes tracker records and config to a dictionary."""
-        d = {
+        tracker_dict: Dict[str, Any] = {
             "chat_model": self.chat_model,
             "embed_model": self.embed_model,
             "chat_prompt_price": self.chat_prompt_price,
@@ -488,34 +490,34 @@ class TokenCostTracker:
             "embed_output_price": self.embed_output_price,
             "records": self.records,
         }
-        has_explicit = bool(
+        has_explicit_pricing = bool(
             self._has_explicit_price_override(False) or self._has_explicit_price_override(True)
         )
-        if has_explicit:
-            d["explicit_pricing"] = True
+        if has_explicit_pricing:
+            tracker_dict["explicit_pricing"] = True
         if self.git_slug:
-            d["git_slug"] = self.git_slug
+            tracker_dict["git_slug"] = self.git_slug
         if self.git_repo:
-            d["git_repo"] = self.git_repo
+            tracker_dict["git_repo"] = self.git_repo
         if getattr(self, "run_id", None):
-            d["run_id"] = self.run_id
+            tracker_dict["run_id"] = self.run_id
         if getattr(self, "print_to_console", None) is not None:
-            d["print_to_console"] = self.print_to_console
-        return d
+            tracker_dict["print_to_console"] = self.print_to_console
+        return tracker_dict
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "TokenCostTracker":
         """Reconstructs a TokenCostTracker from a dictionary."""
-        explicit = bool(data.get("explicit_pricing", False))
+        has_explicit_pricing = bool(data.get("explicit_pricing", False))
         tracker = cls(
             chat_model=data.get("chat_model"),
             embed_model=data.get("embed_model"),
-            chat_prompt_price=data.get("chat_prompt_price") if explicit else None,
-            chat_output_price=data.get("chat_output_price") if explicit else None,
-            embed_prompt_price=data.get("embed_prompt_price") if explicit else None,
+            chat_prompt_price=data.get("chat_prompt_price") if has_explicit_pricing else None,
+            chat_output_price=data.get("chat_output_price") if has_explicit_pricing else None,
+            embed_prompt_price=data.get("embed_prompt_price") if has_explicit_pricing else None,
             print_to_console=data.get("print_to_console"),
         )
-        if not explicit:
+        if not has_explicit_pricing:
             if data.get("chat_prompt_price") is not None:
                 tracker.chat_prompt_price = float(data["chat_prompt_price"])
             if data.get("chat_output_price") is not None:
@@ -568,89 +570,104 @@ class TokenCostTracker:
         if not hasattr(self, "_merged_upstream_sources"):
             self._merged_upstream_sources = set()
 
-        stage_norm = current_stage.lower() if isinstance(current_stage, str) else ""
+        normalized_current_stage = current_stage.lower() if isinstance(current_stage, str) else ""
 
-        def _classify_stage(src: str, rec_dict: Dict[str, Any]) -> str:
-            sl = src.lower()
-            rs = str(rec_dict.get("stage", "")).lower()
-            rc = str(rec_dict.get("category", "")).lower()
-            if "guidellm" in sl or "benchmark" in sl or rs in ("pre-pipeline", "benchmark") or rc == "benchmark":
+        def _classify_stage(source_name: str, record: Dict[str, Any]) -> str:
+            source_lower = source_name.lower()
+            record_stage = str(record.get("stage", "")).lower()
+            record_category = str(record.get("category", "")).lower()
+            if (
+                "guidellm" in source_lower
+                or "benchmark" in source_lower
+                or record_stage in ("pre-pipeline", "benchmark")
+                or record_category == "benchmark"
+            ):
                 return "benchmark"
-            if "data generation" in sl or rs == "data generation":
+            if "data generation" in source_lower or record_stage == "data generation":
                 return "data_generation"
-            if "indexing" in sl or rs == "indexing":
+            if "indexing" in source_lower or record_stage == "indexing":
                 return "indexing"
-            if "evaluation" in sl or rs == "evaluation":
+            if "evaluation" in source_lower or record_stage == "evaluation":
                 return "evaluation"
             if (
-                "local search" in sl
-                or "global search" in sl
-                or "graphrag chat" in sl
-                or "graphrag embeddings" in sl
-                or (sl.startswith("chat") and "indexing" not in sl and "data generation" not in sl)
-                or rs == "analysis"
-                or rc == "analysis"
+                "local search" in source_lower
+                or "global search" in source_lower
+                or "graphrag chat" in source_lower
+                or "graphrag embeddings" in source_lower
+                or (source_lower.startswith("chat") and "indexing" not in source_lower and "data generation" not in source_lower)
+                or record_stage == "analysis"
+                or record_category == "analysis"
             ):
                 return "analysis"
             return "other"
 
-        for source, r in other.records.items():
-            rec_stage = _classify_stage(source, r)
-            if stage_norm == "analysis":
-                if rec_stage == "analysis":
+        for source_name, incoming_record in other.records.items():
+            record_stage = _classify_stage(source_name, incoming_record)
+            if normalized_current_stage == "analysis":
+                if record_stage == "analysis":
                     continue
-                if source in self._merged_upstream_sources:
+                if source_name in self._merged_upstream_sources:
                     continue
-                self._merged_upstream_sources.add(source)
-            elif stage_norm == "evaluation":
-                if rec_stage in ("evaluation", "analysis"):
+                self._merged_upstream_sources.add(source_name)
+            elif normalized_current_stage == "evaluation":
+                if record_stage in ("evaluation", "analysis"):
                     continue
-                if source in self._merged_upstream_sources:
+                if source_name in self._merged_upstream_sources:
                     continue
-                self._merged_upstream_sources.add(source)
-            elif stage_norm == "indexing":
-                if rec_stage in ("benchmark", "data_generation"):
-                    if source in self._merged_upstream_sources:
+                self._merged_upstream_sources.add(source_name)
+            elif normalized_current_stage == "indexing":
+                if record_stage in ("benchmark", "data_generation"):
+                    if source_name in self._merged_upstream_sources:
                         continue
-                    self._merged_upstream_sources.add(source)
-                elif rec_stage in ("indexing", "evaluation", "analysis"):
+                    self._merged_upstream_sources.add(source_name)
+                elif record_stage in ("indexing", "evaluation", "analysis"):
                     continue
-            elif stage_norm == "data generation":
-                if rec_stage == "benchmark":
-                    if source in self._merged_upstream_sources:
+            elif normalized_current_stage == "data generation":
+                if record_stage == "benchmark":
+                    if source_name in self._merged_upstream_sources:
                         continue
-                    self._merged_upstream_sources.add(source)
-                elif rec_stage in ("data_generation", "indexing", "evaluation", "analysis"):
+                    self._merged_upstream_sources.add(source_name)
+                elif record_stage in ("data_generation", "indexing", "evaluation", "analysis"):
                     continue
 
-            if source not in self.records:
-                self.records[source] = {
+            if source_name not in self.records:
+                self.records[source_name] = {
                     "calls": 0,
                     "prompt_tokens": 0,
                     "output_tokens": 0,
                     "total_tokens": 0,
                     "cost": 0.0,
                 }
-            rec = self.records[source]
-            other_calls = r.get("calls", 0)
-            other_prompt = r.get("prompt_tokens", 0)
-            other_output = r.get("output_tokens", 0)
+            existing_record = self.records[source_name]
+            other_calls = incoming_record.get("calls", 0)
+            other_prompt = incoming_record.get("prompt_tokens", 0)
+            other_output = incoming_record.get("output_tokens", 0)
             # If the exact same record is encountered again (e.g. from copies across candidate dirs), do not double-count
-            if rec["calls"] == other_calls and rec["prompt_tokens"] == other_prompt and rec["output_tokens"] == other_output and other_calls > 0:
+            if (
+                existing_record["calls"] == other_calls
+                and existing_record["prompt_tokens"] == other_prompt
+                and existing_record["output_tokens"] == other_output
+                and other_calls > 0
+            ):
                 continue
             # If local record had 0 tokens but incoming record has real tokens, overwrite with the real data
-            if rec["calls"] > 0 and rec["prompt_tokens"] == 0 and rec["output_tokens"] == 0 and (other_prompt > 0 or other_output > 0):
-                rec["calls"] = other_calls
-                rec["prompt_tokens"] = other_prompt
-                rec["output_tokens"] = other_output
-                rec["total_tokens"] = r.get("total_tokens", other_prompt + other_output)
-                rec["cost"] = r.get("cost", 0.0)
+            if (
+                existing_record["calls"] > 0
+                and existing_record["prompt_tokens"] == 0
+                and existing_record["output_tokens"] == 0
+                and (other_prompt > 0 or other_output > 0)
+            ):
+                existing_record["calls"] = other_calls
+                existing_record["prompt_tokens"] = other_prompt
+                existing_record["output_tokens"] = other_output
+                existing_record["total_tokens"] = incoming_record.get("total_tokens", other_prompt + other_output)
+                existing_record["cost"] = incoming_record.get("cost", 0.0)
                 continue
-            rec["calls"] += other_calls
-            rec["prompt_tokens"] += other_prompt
-            rec["output_tokens"] += other_output
-            rec["total_tokens"] += r.get("total_tokens", 0)
-            rec["cost"] += r.get("cost", 0.0)
+            existing_record["calls"] += other_calls
+            existing_record["prompt_tokens"] += other_prompt
+            existing_record["output_tokens"] += other_output
+            existing_record["total_tokens"] += incoming_record.get("total_tokens", 0)
+            existing_record["cost"] += incoming_record.get("cost", 0.0)
 
     def load_and_merge(self, filepath: str, current_stage: Optional[str] = None):
         """Loads token records from a JSON file and merges them into this instance."""
@@ -769,7 +786,7 @@ class TokenCostTracker:
 
         def _litellm_success_handler(kwargs, completion_response, start_time, end_time):
             try:
-                cat = (
+                active_category = (
                     getattr(tracker_self, "_litellm_category", None)
                     or getattr(tracker_self, "_active_category", None)
                     or category
@@ -777,20 +794,25 @@ class TokenCostTracker:
                 model = kwargs.get("model") or getattr(completion_response, "model", tracker_self.chat_model)
                 record_callback_timing(start_time, end_time, model=model)
                 call_type = kwargs.get("call_type", "")
-                model_str = str(model or "")
-                embed_str = str(tracker_self.embed_model or "")
-                chat_str = str(tracker_self.chat_model or "")
+                model_name = str(model or "")
+                embed_model_name = str(tracker_self.embed_model or "")
+                chat_model_name = str(tracker_self.chat_model or "")
                 is_embed = (
                     "embed" in str(call_type).lower()
-                    or "embed" in model_str.lower()
+                    or "embed" in model_name.lower()
                     or (
-                        bool(embed_str)
-                        and embed_str != chat_str
-                        and (model_str == embed_str or model_str.split("/")[-1] == embed_str.split("/")[-1])
+                        bool(embed_model_name)
+                        and embed_model_name != chat_model_name
+                        and (
+                            model_name == embed_model_name
+                            or model_name.split("/")[-1] == embed_model_name.split("/")[-1]
+                        )
                     )
                 )
 
-                p_tokens, o_tokens = tracker_self._extract_tokens(completion_response, kwargs=kwargs, is_embed=is_embed)
+                prompt_tokens, output_tokens = tracker_self._extract_tokens(
+                    completion_response, kwargs=kwargs, is_embed=is_embed
+                )
 
                 response_cost = kwargs.get("response_cost")
                 if response_cost is None and completion_response is not None:
@@ -799,14 +821,14 @@ class TokenCostTracker:
                         response_cost = completion_response.get("_response_cost") or completion_response.get("response_cost")
                 if response_cost is not None:
                     try:
-                        rc_val = float(response_cost)
+                        parsed_response_cost = float(response_cost)
                     except (TypeError, ValueError):
-                        rc_val = 0.0
+                        parsed_response_cost = 0.0
                     # Recompute from offline catalog when LiteLLM reports 0.0 or when our catalog/overrides match the model
-                    if rc_val <= 0.0 or resolve_model_pricing(model, is_embed=is_embed)["matched"]:
+                    if parsed_response_cost <= 0.0 or resolve_model_pricing(model, is_embed=is_embed)["matched"]:
                         response_cost = None
                     else:
-                        response_cost = rc_val
+                        response_cost = parsed_response_cost
 
                 if is_embed:
                     embed_label_model = (
@@ -814,19 +836,19 @@ class TokenCostTracker:
                         if str(model) == f"openai/{tracker_self.embed_model}"
                         else str(model)
                     )
-                    source = _format_embed_source(cat, embed_label_model)
+                    source = _format_embed_source(active_category, embed_label_model)
                 else:
-                    source = f"{cat} ({model})"
+                    source = f"{active_category} ({model})"
                 tracker_self.track(
                     source=source,
                     calls=1,
-                    prompt_tokens=p_tokens,
-                    output_tokens=o_tokens,
+                    prompt_tokens=prompt_tokens,
+                    output_tokens=output_tokens,
                     cost=response_cost,
                     model=model,
                 )
-            except Exception as e:
-                logging.debug(f"Error in litellm success callback: {e}")
+            except Exception as error:
+                logging.debug(f"Error in litellm success callback: {error}")
 
         self._litellm_callback = _litellm_success_handler
 
@@ -897,18 +919,18 @@ class TokenCostTracker:
 
         tracker_self = self
 
-        def _should_skip_for_litellm(in_litellm: bool) -> bool:
-            return in_litellm and getattr(tracker_self, "_litellm_callback", None) is not None
+        def _should_skip_for_litellm(called_from_litellm: bool) -> bool:
+            return called_from_litellm and getattr(tracker_self, "_litellm_callback", None) is not None
 
-        def _unwrap_raw_response(resp: Any) -> Any:
-            if type(resp).__name__ in ("LegacyAPIResponse", "APIResponse", "AsyncAPIResponse") and hasattr(resp, "parse"):
+        def _unwrap_raw_response(raw_response: Any) -> Any:
+            if type(raw_response).__name__ in ("LegacyAPIResponse", "APIResponse", "AsyncAPIResponse") and hasattr(raw_response, "parse"):
                 try:
-                    return resp.parse()
+                    return raw_response.parse()
                 except Exception:
-                    return resp
-            return resp
+                    return raw_response
+            return raw_response
 
-        def _current_openai_cat() -> str:
+        def _current_openai_category() -> str:
             return (
                 getattr(tracker_self, "_openai_category", None)
                 or getattr(tracker_self, "_active_category", None)
@@ -920,29 +942,31 @@ class TokenCostTracker:
             self._orig_async_chat = chat_mod.AsyncCompletions.create
 
             async def wrapped_async_chat(*args, **kwargs):
-                in_litellm = _is_called_from_litellm()
+                called_from_litellm = _is_called_from_litellm()
                 with timing_span("openai.chat", "sdk", model=kwargs.get("model"),
                                  stream_requested=bool(kwargs.get("stream", False))) as event:
-                    resp = await tracker_self._orig_async_chat(*args, **kwargs)
-                    event.update(response_usage(resp))
-                if _should_skip_for_litellm(in_litellm):
-                    return resp
+                    raw_response = await tracker_self._orig_async_chat(*args, **kwargs)
+                    event.update(response_usage(raw_response))
+                if _should_skip_for_litellm(called_from_litellm):
+                    return raw_response
                 try:
-                    parsed = _unwrap_raw_response(resp)
-                    cat = _current_openai_cat()
-                    model = kwargs.get("model") or getattr(parsed, "model", tracker_self.chat_model)
-                    p_tokens, o_tokens = tracker_self._extract_tokens(parsed, kwargs=kwargs, is_embed=False)
-                    source = f"{cat} ({model})"
+                    parsed_response = _unwrap_raw_response(raw_response)
+                    active_category = _current_openai_category()
+                    model = kwargs.get("model") or getattr(parsed_response, "model", tracker_self.chat_model)
+                    prompt_tokens, output_tokens = tracker_self._extract_tokens(
+                        parsed_response, kwargs=kwargs, is_embed=False
+                    )
+                    source = f"{active_category} ({model})"
                     tracker_self.track(
                         source=source,
                         calls=1,
-                        prompt_tokens=p_tokens,
-                        output_tokens=o_tokens,
+                        prompt_tokens=prompt_tokens,
+                        output_tokens=output_tokens,
                         model=model,
                     )
-                except Exception as e:
-                    logging.debug(f"Error in openai tracking callback: {e}")
-                return resp
+                except Exception as error:
+                    logging.debug(f"Error in openai tracking callback: {error}")
+                return raw_response
 
             chat_mod.AsyncCompletions.create = wrapped_async_chat
 
@@ -951,29 +975,31 @@ class TokenCostTracker:
             self._orig_sync_chat = chat_mod.Completions.create
 
             def wrapped_sync_chat(*args, **kwargs):
-                in_litellm = _is_called_from_litellm()
+                called_from_litellm = _is_called_from_litellm()
                 with timing_span("openai.chat", "sdk", model=kwargs.get("model"),
                                  stream_requested=bool(kwargs.get("stream", False))) as event:
-                    resp = tracker_self._orig_sync_chat(*args, **kwargs)
-                    event.update(response_usage(resp))
-                if _should_skip_for_litellm(in_litellm):
-                    return resp
+                    raw_response = tracker_self._orig_sync_chat(*args, **kwargs)
+                    event.update(response_usage(raw_response))
+                if _should_skip_for_litellm(called_from_litellm):
+                    return raw_response
                 try:
-                    parsed = _unwrap_raw_response(resp)
-                    cat = _current_openai_cat()
-                    model = kwargs.get("model") or getattr(parsed, "model", tracker_self.chat_model)
-                    p_tokens, o_tokens = tracker_self._extract_tokens(parsed, kwargs=kwargs, is_embed=False)
-                    source = f"{cat} ({model})"
+                    parsed_response = _unwrap_raw_response(raw_response)
+                    active_category = _current_openai_category()
+                    model = kwargs.get("model") or getattr(parsed_response, "model", tracker_self.chat_model)
+                    prompt_tokens, output_tokens = tracker_self._extract_tokens(
+                        parsed_response, kwargs=kwargs, is_embed=False
+                    )
+                    source = f"{active_category} ({model})"
                     tracker_self.track(
                         source=source,
                         calls=1,
-                        prompt_tokens=p_tokens,
-                        output_tokens=o_tokens,
+                        prompt_tokens=prompt_tokens,
+                        output_tokens=output_tokens,
                         model=model,
                     )
-                except Exception as e:
-                    logging.debug(f"Error in openai sync tracking callback: {e}")
-                return resp
+                except Exception as error:
+                    logging.debug(f"Error in openai sync tracking callback: {error}")
+                return raw_response
 
             chat_mod.Completions.create = wrapped_sync_chat
 
@@ -982,29 +1008,31 @@ class TokenCostTracker:
             self._orig_async_embed = embed_mod.AsyncEmbeddings.create
 
             async def wrapped_async_embed(*args, **kwargs):
-                in_litellm = _is_called_from_litellm()
+                called_from_litellm = _is_called_from_litellm()
                 with timing_span("openai.embeddings", "sdk", model=kwargs.get("model"),
                                  stream_requested=bool(kwargs.get("stream", False))) as event:
-                    resp = await tracker_self._orig_async_embed(*args, **kwargs)
-                    event.update(response_usage(resp))
-                if _should_skip_for_litellm(in_litellm):
-                    return resp
+                    raw_response = await tracker_self._orig_async_embed(*args, **kwargs)
+                    event.update(response_usage(raw_response))
+                if _should_skip_for_litellm(called_from_litellm):
+                    return raw_response
                 try:
-                    parsed = _unwrap_raw_response(resp)
-                    cat = _current_openai_cat()
-                    model = kwargs.get("model") or getattr(parsed, "model", tracker_self.embed_model)
-                    p_tokens, _ = tracker_self._extract_tokens(parsed, kwargs=kwargs, is_embed=True)
-                    source = _format_embed_source(cat, str(model))
+                    parsed_response = _unwrap_raw_response(raw_response)
+                    active_category = _current_openai_category()
+                    model = kwargs.get("model") or getattr(parsed_response, "model", tracker_self.embed_model)
+                    prompt_tokens, _ = tracker_self._extract_tokens(
+                        parsed_response, kwargs=kwargs, is_embed=True
+                    )
+                    source = _format_embed_source(active_category, str(model))
                     tracker_self.track(
                         source=source,
                         calls=1,
-                        prompt_tokens=p_tokens,
+                        prompt_tokens=prompt_tokens,
                         output_tokens=0,
                         model=model,
                     )
-                except Exception as e:
-                    logging.debug(f"Error in openai embed tracking callback: {e}")
-                return resp
+                except Exception as error:
+                    logging.debug(f"Error in openai embed tracking callback: {error}")
+                return raw_response
 
             embed_mod.AsyncEmbeddings.create = wrapped_async_embed
 
@@ -1013,29 +1041,31 @@ class TokenCostTracker:
             self._orig_sync_embed = embed_mod.Embeddings.create
 
             def wrapped_sync_embed(*args, **kwargs):
-                in_litellm = _is_called_from_litellm()
+                called_from_litellm = _is_called_from_litellm()
                 with timing_span("openai.embeddings", "sdk", model=kwargs.get("model"),
                                  stream_requested=bool(kwargs.get("stream", False))) as event:
-                    resp = tracker_self._orig_sync_embed(*args, **kwargs)
-                    event.update(response_usage(resp))
-                if _should_skip_for_litellm(in_litellm):
-                    return resp
+                    raw_response = tracker_self._orig_sync_embed(*args, **kwargs)
+                    event.update(response_usage(raw_response))
+                if _should_skip_for_litellm(called_from_litellm):
+                    return raw_response
                 try:
-                    parsed = _unwrap_raw_response(resp)
-                    cat = _current_openai_cat()
-                    model = kwargs.get("model") or getattr(parsed, "model", tracker_self.embed_model)
-                    p_tokens, _ = tracker_self._extract_tokens(parsed, kwargs=kwargs, is_embed=True)
-                    source = _format_embed_source(cat, str(model))
+                    parsed_response = _unwrap_raw_response(raw_response)
+                    active_category = _current_openai_category()
+                    model = kwargs.get("model") or getattr(parsed_response, "model", tracker_self.embed_model)
+                    prompt_tokens, _ = tracker_self._extract_tokens(
+                        parsed_response, kwargs=kwargs, is_embed=True
+                    )
+                    source = _format_embed_source(active_category, str(model))
                     tracker_self.track(
                         source=source,
                         calls=1,
-                        prompt_tokens=p_tokens,
+                        prompt_tokens=prompt_tokens,
                         output_tokens=0,
                         model=model,
                     )
-                except Exception as e:
-                    logging.debug(f"Error in openai sync embed tracking callback: {e}")
-                return resp
+                except Exception as error:
+                    logging.debug(f"Error in openai sync embed tracking callback: {error}")
+                return raw_response
 
             embed_mod.Embeddings.create = wrapped_sync_embed
 
@@ -1685,18 +1715,18 @@ def extract_benchmark_tokens(
     if not search_paths_or_result or not token_tracker:
         return False
 
-    has_existing = any(
-        ("guidellm" in k.lower() or "benchmark" in k.lower())
-        and r.get("calls", 0) > 0
-        and (r.get("prompt_tokens", 0) > 0 or r.get("output_tokens", 0) > 0)
-        for k, r in token_tracker.records.items()
+    has_existing_benchmark = any(
+        ("guidellm" in source_name.lower() or "benchmark" in source_name.lower())
+        and record.get("calls", 0) > 0
+        and (record.get("prompt_tokens", 0) > 0 or record.get("output_tokens", 0) > 0)
+        for source_name, record in token_tracker.records.items()
     )
-    if has_existing:
+    if has_existing_benchmark:
         return False
 
-    data: Optional[Dict[str, Any]] = None
+    benchmark_data: Optional[Dict[str, Any]] = None
     if isinstance(search_paths_or_result, dict):
-        data = search_paths_or_result
+        benchmark_data = search_paths_or_result
     else:
         search_paths = (
             [search_paths_or_result]
@@ -1705,51 +1735,55 @@ def extract_benchmark_tokens(
         )
         try:
             from utils.duration_tracker import find_all_telemetry_files
-            bench_files = find_all_telemetry_files(search_paths, "benchmark_results.json")
+            benchmark_files = find_all_telemetry_files(search_paths, "benchmark_results.json")
         except Exception:
-            bench_files = [
-                os.path.join(sp, "benchmark_results.json")
-                for sp in search_paths
-                if sp and os.path.isfile(os.path.join(sp, "benchmark_results.json"))
+            benchmark_files = [
+                os.path.join(search_path, "benchmark_results.json")
+                for search_path in search_paths
+                if search_path and os.path.isfile(os.path.join(search_path, "benchmark_results.json"))
             ]
-        for bf in bench_files:
+        for benchmark_file in benchmark_files:
             try:
-                with open(bf, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
+                with open(benchmark_file, "r", encoding="utf-8") as file_handle:
+                    loaded_json = json.load(file_handle)
+                if isinstance(loaded_json, dict):
+                    benchmark_data = loaded_json
                     break
-            except Exception as e:
-                logging.debug(f"Failed to read benchmark_results.json from {bf}: {e}")
+            except Exception as error:
+                logging.debug(f"Failed to read benchmark_results.json from {benchmark_file}: {error}")
 
-    if not isinstance(data, dict) or data.get("skipped"):
+    if not isinstance(benchmark_data, dict) or benchmark_data.get("skipped"):
         return False
 
-    levels = data.get("levels") if isinstance(data.get("levels"), list) else []
+    levels = benchmark_data.get("levels") if isinstance(benchmark_data.get("levels"), list) else []
     calls = int(
-        data.get("total_requests")
-        or sum(int(lvl.get("successful_requests", 0) or 0) for lvl in levels if isinstance(lvl, dict))
+        benchmark_data.get("total_requests")
+        or sum(int(level_entry.get("successful_requests", 0) or 0) for level_entry in levels if isinstance(level_entry, dict))
     )
     if calls <= 0:
         return False
 
-    p_per_req = int(data.get("prompt_tokens_per_request") or os.environ.get("GUIDELLM_PROMPT_TOKENS") or 512)
-    o_per_req = int(data.get("output_tokens_per_request") or os.environ.get("GUIDELLM_OUTPUT_TOKENS") or 256)
+    prompt_tokens_per_request = int(
+        benchmark_data.get("prompt_tokens_per_request") or os.environ.get("GUIDELLM_PROMPT_TOKENS") or 512
+    )
+    output_tokens_per_request = int(
+        benchmark_data.get("output_tokens_per_request") or os.environ.get("GUIDELLM_OUTPUT_TOKENS") or 256
+    )
 
     prompt_tokens = int(
-        data.get("total_prompt_tokens")
-        or sum(int(lvl.get("prompt_tokens", 0) or 0) for lvl in levels if isinstance(lvl, dict))
+        benchmark_data.get("total_prompt_tokens")
+        or sum(int(level_entry.get("prompt_tokens", 0) or 0) for level_entry in levels if isinstance(level_entry, dict))
     )
     output_tokens = int(
-        data.get("total_output_tokens")
-        or sum(int(lvl.get("output_tokens", 0) or 0) for lvl in levels if isinstance(lvl, dict))
+        benchmark_data.get("total_output_tokens")
+        or sum(int(level_entry.get("output_tokens", 0) or 0) for level_entry in levels if isinstance(level_entry, dict))
     )
     if prompt_tokens <= 0:
-        prompt_tokens = calls * p_per_req
+        prompt_tokens = calls * prompt_tokens_per_request
     if output_tokens <= 0:
-        output_tokens = calls * o_per_req
+        output_tokens = calls * output_tokens_per_request
 
-    model_name = str(data.get("model") or token_tracker.chat_model)
+    model_name = str(benchmark_data.get("model") or token_tracker.chat_model)
     token_tracker.track(
         source=f"GuideLLM Benchmark ({model_name})",
         calls=calls,

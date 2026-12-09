@@ -1240,7 +1240,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
         """When LiteLLM internally calls OpenAI SDK (e.g. sdg_hub raw response), only LiteLLM's parsed usage is counted."""
         import asyncio
         import types
-        import utils.token_tracker as tt_mod
+        import utils.token_tracker as token_tracker_module
 
         fake_litellm = types.SimpleNamespace(
             success_callback=[],
@@ -1249,76 +1249,76 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             failure_callback=[],
             _async_failure_callback=[],
         )
-        openai_mod = types.ModuleType("openai")
-        embed_pkg = types.ModuleType("openai.resources")
-        chat_pkg = types.ModuleType("openai.resources.chat")
-        chat_mod = types.ModuleType("openai.resources.chat.completions")
-        embed_mod = types.ModuleType("openai.resources.embeddings")
+        openai_module = types.ModuleType("openai")
+        resources_package = types.ModuleType("openai.resources")
+        chat_package = types.ModuleType("openai.resources.chat")
+        completions_module = types.ModuleType("openai.resources.chat.completions")
+        embeddings_module = types.ModuleType("openai.resources.embeddings")
 
         class LegacyAPIResponse:
             usage = None
             choices = None
 
-        orig_async_create = AsyncMock(return_value=LegacyAPIResponse())
+        original_async_create = AsyncMock(return_value=LegacyAPIResponse())
 
         class MockAsyncCompletions:
-            create = orig_async_create
+            create = original_async_create
 
-        chat_mod.AsyncCompletions = MockAsyncCompletions
-        chat_mod.Completions = type("MockCompletions", (), {"create": MagicMock()})
-        embed_mod.AsyncEmbeddings = type("MockAsyncEmbeddings", (), {"create": AsyncMock()})
-        embed_mod.Embeddings = type("MockEmbeddings", (), {"create": MagicMock()})
+        completions_module.AsyncCompletions = MockAsyncCompletions
+        completions_module.Completions = type("MockCompletions", (), {"create": MagicMock()})
+        embeddings_module.AsyncEmbeddings = type("MockAsyncEmbeddings", (), {"create": AsyncMock()})
+        embeddings_module.Embeddings = type("MockEmbeddings", (), {"create": MagicMock()})
 
         modules_patch = {
-            "openai": openai_mod,
-            "openai.resources": embed_pkg,
-            "openai.resources.chat": chat_pkg,
-            "openai.resources.chat.completions": chat_mod,
-            "openai.resources.embeddings": embed_mod,
+            "openai": openai_module,
+            "openai.resources": resources_package,
+            "openai.resources.chat": chat_package,
+            "openai.resources.chat.completions": completions_module,
+            "openai.resources.embeddings": embeddings_module,
         }
 
-        with patch.object(tt_mod, "HAS_LITELLM", True), \
-             patch.object(tt_mod, "litellm", fake_litellm), \
+        with patch.object(token_tracker_module, "HAS_LITELLM", True), \
+             patch.object(token_tracker_module, "litellm", fake_litellm), \
              patch.dict(sys.modules, modules_patch):
             tracker = TokenCostTracker(print_to_console=False)
             tracker.enable_litellm_callbacks(category="Data Generation (java)")
             tracker.enable_openai_tracking(category="Data Generation (java)")
 
             # Simulate a function executing inside litellm's module namespace calling AsyncCompletions.create
-            litellm_ns = {"__name__": "litellm.llms.openai.openai", "chat_mod": chat_mod}
+            litellm_namespace = {"__name__": "litellm.llms.openai.openai", "completions_module": completions_module}
             exec(
-                "async def simulated_litellm_acompletion(msgs):\n"
-                "    return await chat_mod.AsyncCompletions.create(model='openai/gpt-oss-120b', messages=msgs)\n",
-                litellm_ns,
+                "async def simulated_litellm_acompletion(messages):\n"
+                "    return await completions_module.AsyncCompletions.create(model='openai/gpt-oss-120b', messages=messages)\n",
+                litellm_namespace,
             )
             asyncio.run(
-                litellm_ns["simulated_litellm_acompletion"](
+                litellm_namespace["simulated_litellm_acompletion"](
                     [{"role": "user", "content": "public class TimetableApp {}" * 40}]
                 )
             )
             # Then LiteLLM invokes its success callback with the parsed server usage
-            parsed_resp = types.SimpleNamespace(
+            parsed_response = types.SimpleNamespace(
                 model="openai/gpt-oss-120b",
                 usage=types.SimpleNamespace(prompt_tokens=590, completion_tokens=358),
             )
             tracker._litellm_callback(
                 kwargs={"model": "openai/gpt-oss-120b"},
-                completion_response=parsed_resp,
+                completion_response=parsed_response,
                 start_time=0.0,
                 end_time=1.0,
             )
             tracker.disable_openai_tracking()
             tracker.disable_litellm_callbacks()
 
-        rec = tracker.records["Data Generation (java) (openai/gpt-oss-120b)"]
-        self.assertEqual(rec["calls"], 1)
-        self.assertEqual(rec["prompt_tokens"], 590)
-        self.assertEqual(rec["output_tokens"], 358)
+        record = tracker.records["Data Generation (java) (openai/gpt-oss-120b)"]
+        self.assertEqual(record["calls"], 1)
+        self.assertEqual(record["prompt_tokens"], 590)
+        self.assertEqual(record["output_tokens"], 358)
 
     def test_litellm_and_openai_categories_do_not_clobber_and_normalize_embed_sources(self):
         """enable_openai_tracking does not overwrite enable_litellm_callbacks category, and search/eval embed names normalize."""
         import types
-        import utils.token_tracker as tt_mod
+        import utils.token_tracker as token_tracker_module
 
         fake_litellm = types.SimpleNamespace(
             success_callback=[],
@@ -1327,55 +1327,60 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             failure_callback=[],
             _async_failure_callback=[],
         )
-        openai_mod = types.ModuleType("openai")
-        embed_pkg = types.ModuleType("openai.resources")
-        chat_pkg = types.ModuleType("openai.resources.chat")
-        chat_mod = types.ModuleType("openai.resources.chat.completions")
-        embed_mod = types.ModuleType("openai.resources.embeddings")
+        openai_module = types.ModuleType("openai")
+        resources_package = types.ModuleType("openai.resources")
+        chat_package = types.ModuleType("openai.resources.chat")
+        completions_module = types.ModuleType("openai.resources.chat.completions")
+        embeddings_module = types.ModuleType("openai.resources.embeddings")
 
-        sync_resp = types.SimpleNamespace(
+        sync_chat_response = types.SimpleNamespace(
             model="openai/gpt-oss-120b",
             usage=types.SimpleNamespace(prompt_tokens=300, completion_tokens=50),
         )
-        chat_mod.AsyncCompletions = type("MockAsyncCompletions", (), {"create": AsyncMock()})
-        chat_mod.Completions = type("MockCompletions", (), {"create": MagicMock(return_value=sync_resp)})
-        embed_mod.AsyncEmbeddings = type("MockAsyncEmbeddings", (), {"create": AsyncMock()})
-        embed_mod.Embeddings = type("MockEmbeddings", (), {"create": MagicMock()})
+        completions_module.AsyncCompletions = type("MockAsyncCompletions", (), {"create": AsyncMock()})
+        completions_module.Completions = type("MockCompletions", (), {"create": MagicMock(return_value=sync_chat_response)})
+        embeddings_module.AsyncEmbeddings = type("MockAsyncEmbeddings", (), {"create": AsyncMock()})
+        embeddings_module.Embeddings = type("MockEmbeddings", (), {"create": MagicMock()})
 
         modules_patch = {
-            "openai": openai_mod,
-            "openai.resources": embed_pkg,
-            "openai.resources.chat": chat_pkg,
-            "openai.resources.chat.completions": chat_mod,
-            "openai.resources.embeddings": embed_mod,
+            "openai": openai_module,
+            "openai.resources": resources_package,
+            "openai.resources.chat": chat_package,
+            "openai.resources.chat.completions": completions_module,
+            "openai.resources.embeddings": embeddings_module,
         }
 
-        with patch.object(tt_mod, "HAS_LITELLM", True), \
-             patch.object(tt_mod, "litellm", fake_litellm), \
+        with patch.object(token_tracker_module, "HAS_LITELLM", True), \
+             patch.object(token_tracker_module, "litellm", fake_litellm), \
              patch.dict(sys.modules, modules_patch):
             tracker = TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
             tracker.enable_litellm_callbacks(category="Evaluation (Ground Truth)")
             tracker.enable_openai_tracking(category="Evaluation (Judge)")
 
             # 1. LiteLLM chat call keeps Evaluation (Ground Truth)
-            gt_resp = types.SimpleNamespace(
+            ground_truth_response = types.SimpleNamespace(
                 model="openai/gpt-oss-120b",
                 usage=types.SimpleNamespace(prompt_tokens=134, completion_tokens=249),
             )
-            tracker._litellm_callback(kwargs={"model": "openai/gpt-oss-120b"}, completion_response=gt_resp, start_time=0, end_time=1)
+            tracker._litellm_callback(
+                kwargs={"model": "openai/gpt-oss-120b"},
+                completion_response=ground_truth_response,
+                start_time=0,
+                end_time=1,
+            )
 
             # 2. Direct OpenAI chat call uses Evaluation (Judge)
-            chat_mod.Completions.create(model="openai/gpt-oss-120b")
+            completions_module.Completions.create(model="openai/gpt-oss-120b")
 
             # 3. Embedding under GraphRAG Local Search normalizes to GraphRAG Embeddings (mistral)
             tracker.set_category("GraphRAG Local Search")
-            emb_resp = types.SimpleNamespace(
+            embedding_response = types.SimpleNamespace(
                 model="mistral",
                 usage=types.SimpleNamespace(prompt_tokens=340, total_tokens=340),
             )
             tracker._litellm_callback(
                 kwargs={"model": "mistral", "call_type": "aembedding"},
-                completion_response=emb_resp,
+                completion_response=embedding_response,
                 start_time=0,
                 end_time=1,
             )
@@ -1384,7 +1389,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             tracker.set_category("Evaluation (GraphRAG Search)")
             tracker._litellm_callback(
                 kwargs={"model": "mistral", "call_type": "aembedding"},
-                completion_response=emb_resp,
+                completion_response=embedding_response,
                 start_time=0,
                 end_time=1,
             )
@@ -1401,7 +1406,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
         """query_with_llm skips manual tracking when callbacks already captured usage, preserves Evaluation category, and estimates full context on fallback."""
         import asyncio
         import pandas as pd
-        import utils.graphrag_utils as gu_mod
+        import utils.graphrag_utils as graphrag_utils_module
         from utils.graphrag_utils import DependencyAnalyzer
 
         tracker = TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
@@ -1409,7 +1414,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
         with patch.object(DependencyAnalyzer, "_setup_configuration"), \
              patch.object(DependencyAnalyzer, "_setup_search"), \
              patch.object(DependencyAnalyzer, "_setup_prompts"), \
-             patch.object(gu_mod, "load_config", return_value=MagicMock()):
+             patch.object(graphrag_utils_module, "load_config", return_value=MagicMock()):
             analyzer = DependencyAnalyzer(token_tracker=tracker)
             analyzer.entity_df = pd.DataFrame()
             analyzer.communities_df = pd.DataFrame()
@@ -1420,16 +1425,16 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
 
             # 1. Analysis local_search where callbacks fire inside api.local_search
             async def fake_local_search_with_callbacks(**kwargs):
-                cat = getattr(tracker, "_active_category", "GraphRAG Local Search")
+                active_category = getattr(tracker, "_active_category", "GraphRAG Local Search")
                 tracker.track(
-                    source=f"GraphRAG Embeddings (mistral)",
+                    source="GraphRAG Embeddings (mistral)",
                     calls=1,
                     prompt_tokens=340,
                     output_tokens=0,
                     model="mistral",
                 )
                 tracker.track(
-                    source=f"{cat} (openai/gpt-oss-120b)",
+                    source=f"{active_category} (openai/gpt-oss-120b)",
                     calls=1,
                     prompt_tokens=7120,
                     output_tokens=2800,
@@ -1437,7 +1442,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
                 )
                 return "Answer text", {"reports": pd.DataFrame({"full_content": ["Short report"]})}
 
-            with patch.object(gu_mod.api, "local_search", side_effect=fake_local_search_with_callbacks):
+            with patch.object(graphrag_utils_module.api, "local_search", side_effect=fake_local_search_with_callbacks):
                 asyncio.run(analyzer.query_with_llm("What is TimetableApp?", use_global=False))
 
             self.assertEqual(tracker.records["GraphRAG Local Search (openai/gpt-oss-120b)"]["calls"], 1)
@@ -1449,7 +1454,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             tracker.set_category("Evaluation (Ground Truth)")
 
             async def fake_eval_search_with_callbacks(**kwargs):
-                cat = getattr(tracker, "_active_category", "")
+                active_category = getattr(tracker, "_active_category", "")
                 tracker.track(
                     source="Evaluation Embeddings (mistral)",
                     calls=1,
@@ -1458,7 +1463,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
                     model="mistral",
                 )
                 tracker.track(
-                    source=f"{cat} (openai/gpt-oss-120b)",
+                    source=f"{active_category} (openai/gpt-oss-120b)",
                     calls=1,
                     prompt_tokens=6400,
                     output_tokens=1200,
@@ -1466,7 +1471,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
                 )
                 return "Eval answer", {"reports": pd.DataFrame({"full_content": ["Report"]})}
 
-            with patch.object(gu_mod.api, "local_search", side_effect=fake_eval_search_with_callbacks):
+            with patch.object(graphrag_utils_module.api, "local_search", side_effect=fake_eval_search_with_callbacks):
                 asyncio.run(analyzer.query_with_llm("How does scheduling work?", use_global=False))
 
             self.assertEqual(tracker._active_category, "Evaluation (Ground Truth)")
@@ -1476,38 +1481,38 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             self.assertEqual(tracker.records["GraphRAG Local Search (openai/gpt-oss-120b)"]["calls"], 1)
 
             # 3. Fallback (when callbacks do not fire) includes entities, relationships, and sources — not only reports
-            def _make_df(col_map):
-                class _Col:
-                    def __init__(self, vals):
-                        self._vals = vals
+            def _make_context_table(column_values_map):
+                class _MockColumnSeries:
+                    def __init__(self, values):
+                        self._values = values
                     def dropna(self):
                         return self
-                    def astype(self, _t):
+                    def astype(self, _target_type):
                         return self
                     def tolist(self):
-                        return [str(v) for v in self._vals]
-                class _DF:
-                    def __init__(self, m):
-                        self._m = m
+                        return [str(value) for value in self._values]
+                class _MockTable:
+                    def __init__(self, mapping):
+                        self._mapping = mapping
                         self.empty = False
-                        self.columns = list(m.keys())
-                    def __getitem__(self, key):
-                        return _Col(self._m[key])
-                return _DF(col_map)
+                        self.columns = list(mapping.keys())
+                    def __getitem__(self, column_name):
+                        return _MockColumnSeries(self._mapping[column_name])
+                return _MockTable(column_values_map)
 
             tracker_fallback = TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
             analyzer.token_tracker = tracker_fallback
             rich_context = {
-                "reports": _make_df({"full_content": ["Community report summary."]}),
-                "entities": _make_df({"description": ["Entity description text " * 80]}),
-                "relationships": _make_df({"description": ["Relationship description text " * 80]}),
-                "sources": _make_df({"text": ["Source code chunk text " * 120]}),
+                "reports": _make_context_table({"full_content": ["Community report summary."]}),
+                "entities": _make_context_table({"description": ["Entity description text " * 80]}),
+                "relationships": _make_context_table({"description": ["Relationship description text " * 80]}),
+                "sources": _make_context_table({"text": ["Source code chunk text " * 120]}),
             }
 
             async def fake_local_search_no_callbacks(**kwargs):
                 return "Fallback answer", rich_context
 
-            with patch.object(gu_mod.api, "local_search", side_effect=fake_local_search_no_callbacks):
+            with patch.object(graphrag_utils_module.api, "local_search", side_effect=fake_local_search_no_callbacks):
                 asyncio.run(analyzer.query_with_llm("Question?", use_global=False))
 
             reports_only_tokens = tracker_fallback.count_tokens("Question?\nCommunity report summary.")
@@ -1522,16 +1527,16 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
         tracker = TokenCostTracker(print_to_console=False)
         observed = {"litellm_called": False, "openai_called": False}
 
-        orig_enable_litellm = tracker.enable_litellm_callbacks
-        orig_enable_openai = tracker.enable_openai_tracking
+        original_enable_litellm = tracker.enable_litellm_callbacks
+        original_enable_openai = tracker.enable_openai_tracking
 
         def spy_litellm(*args, **kwargs):
             observed["litellm_called"] = True
-            return orig_enable_litellm(*args, **kwargs)
+            return original_enable_litellm(*args, **kwargs)
 
         def spy_openai(*args, **kwargs):
             observed["openai_called"] = True
-            return orig_enable_openai(*args, **kwargs)
+            return original_enable_openai(*args, **kwargs)
 
         tracker.enable_litellm_callbacks = spy_litellm
         tracker.enable_openai_tracking = spy_openai
@@ -1553,47 +1558,47 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
     def test_evaluator_separates_ground_truth_search_and_judge_categories(self):
         """MlFlowCustomEvaluator sets distinct categories for Ground Truth, GraphRAG Search, and Judge calls."""
         from eval.mlflow_custom_evaluator import MlFlowCustomEvaluator
-        import eval.mlflow_custom_evaluator as mce_mod
-        import eval.basic_custom_evaluator as bce_mod
+        import eval.mlflow_custom_evaluator as mlflow_evaluator_module
+        import eval.basic_custom_evaluator as basic_evaluator_module
 
         tracker = TokenCostTracker.reset_instance()
         tracker.print_to_console = False
 
         observed_categories = []
 
-        def fake_gt_completion(*args, **kwargs):
-            observed_categories.append(("gt", getattr(tracker, "_active_category", None)))
-            resp = MagicMock()
-            resp.choices = [MagicMock(message=MagicMock(content="Reference answer"))]
-            return resp
+        def fake_ground_truth_completion(*args, **kwargs):
+            observed_categories.append(("ground_truth", getattr(tracker, "_active_category", None)))
+            response = MagicMock()
+            response.choices = [MagicMock(message=MagicMock(content="Reference answer"))]
+            return response
 
-        async def fake_query_with_llm(q, include_context=False, use_global=False):
+        async def fake_query_with_llm(question, include_context=False, use_global=False):
             observed_categories.append(("search", getattr(tracker, "_active_category", None)))
             return ("Predicted answer", {}) if include_context else "Predicted answer"
 
         def fake_judge_completion(*args, **kwargs):
             observed_categories.append(("judge", getattr(tracker, "_active_category", None)))
-            resp = MagicMock()
-            resp.choices = [MagicMock(message=MagicMock(content='{"faithfulness": 4, "answer_relevance": 5, "answer_similarity": 4, "answer_correctness": 4, "reasoning": "Good"}'))]
-            return resp
+            response = MagicMock()
+            response.choices = [MagicMock(message=MagicMock(content='{"faithfulness": 4, "answer_relevance": 5, "answer_similarity": 4, "answer_correctness": 4, "reasoning": "Good"}'))]
+            return response
 
         evaluator = MlFlowCustomEvaluator()
 
-        with patch("litellm.completion", side_effect=fake_gt_completion), \
-             patch.object(bce_mod, "completion", side_effect=fake_judge_completion), \
-             patch.object(mce_mod, "build_repo_context", return_value="repo ctx"):
-            ref = evaluator._ground_truth_answer("What is main?", "/tmp/src")
-            self.assertEqual(ref, "Reference answer")
+        with patch("litellm.completion", side_effect=fake_ground_truth_completion), \
+             patch.object(basic_evaluator_module, "completion", side_effect=fake_judge_completion), \
+             patch.object(mlflow_evaluator_module, "build_repo_context", return_value="repo ctx"):
+            reference_answer = evaluator._ground_truth_answer("What is main?", "/tmp/src")
+            self.assertEqual(reference_answer, "Reference answer")
 
-            with patch.object(mce_mod, "DependencyAnalyzer") as mock_da_cls, \
-                 patch.object(mce_mod.mlflow, "evaluate", side_effect=RuntimeError("force fallback")), \
-                 patch.object(mce_mod.mlflow, "start_run"), \
+            with patch.object(mlflow_evaluator_module, "DependencyAnalyzer") as mock_analyzer_class, \
+                 patch.object(mlflow_evaluator_module.mlflow, "evaluate", side_effect=RuntimeError("force fallback")), \
+                 patch.object(mlflow_evaluator_module.mlflow, "start_run"), \
                  patch("mlflow.tracking.MlflowClient"):
-                mock_da = MagicMock()
-                mock_da.query_with_llm.side_effect = fake_query_with_llm
-                mock_da.extract_context_content.return_value = "ctx"
-                mock_da_cls.return_value = mock_da
-                mock_da_cls.extract_context_content.return_value = "ctx"
+                mock_analyzer = MagicMock()
+                mock_analyzer.query_with_llm.side_effect = fake_query_with_llm
+                mock_analyzer.extract_context_content.return_value = "ctx"
+                mock_analyzer_class.return_value = mock_analyzer
+                mock_analyzer_class.extract_context_content.return_value = "ctx"
 
                 evaluator.evaluate(
                     input="What is main?",
@@ -1606,7 +1611,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
         tracker.disable_openai_tracking()
         tracker.disable_litellm_callbacks()
 
-        self.assertIn(("gt", "Evaluation (Ground Truth)"), observed_categories)
+        self.assertIn(("ground_truth", "Evaluation (Ground Truth)"), observed_categories)
         self.assertIn(("search", "Evaluation (GraphRAG Search)"), observed_categories)
         self.assertIn(("judge", "Evaluation (Judge)"), observed_categories)
 
@@ -1623,22 +1628,22 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             tracker.track("Evaluation (Judge) (openai/gpt-oss-120b)", calls=2, prompt_tokens=1200, output_tokens=200)
             return MagicMock()
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            os.makedirs(os.path.join(tmp_dir, "output"), exist_ok=True)
-            mock_eval_cls = MagicMock()
-            mock_eval_cls.return_value.evaluate_with_dataset.side_effect = fake_eval_dataset
+        with tempfile.TemporaryDirectory() as temp_dir:
+            os.makedirs(os.path.join(temp_dir, "output"), exist_ok=True)
+            mock_evaluator_class = MagicMock()
+            mock_evaluator_class.return_value.evaluate_with_dataset.side_effect = fake_eval_dataset
 
-            with patch("eval.default_custom_evaluator.DefaultCustomEvaluator", mock_eval_cls), \
+            with patch("eval.default_custom_evaluator.DefaultCustomEvaluator", mock_evaluator_class), \
                  patch.object(tracker, "download_from_mlflow", return_value=False), \
                  patch.object(tracker, "upload_to_mlflow") as mock_upload:
                 evaluate_graphrag_index(
-                    graphrag_source_path=tmp_dir,
+                    graphrag_source_path=temp_dir,
                     git_repo="https://github.com/org/repo",
                     git_branch="main",
                     multi_repo=False,
                 )
 
-            self.assertTrue(os.path.exists(os.path.join(tmp_dir, "tokens.json")))
+            self.assertTrue(os.path.exists(os.path.join(temp_dir, "tokens.json")))
             mock_upload.assert_called_with(
                 git_slug="org-repo-main",
                 stage="Evaluation",
@@ -1647,48 +1652,48 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
 
     def test_merge_and_summary_include_evaluation_and_benchmark_in_stage_order(self):
         """Analysis merge retains Benchmark & Evaluation while filtering stale Analysis, and summary orders stages canonically."""
-        upstream = TokenCostTracker(print_to_console=False)
-        upstream.track("GuideLLM Benchmark (openai/gpt-oss-120b)", calls=49, prompt_tokens=25088, output_tokens=12544, stage="Pre-Pipeline")
-        upstream.track("Data Generation (java) (openai/gpt-oss-120b)", calls=2, prompt_tokens=1592, output_tokens=765, stage="Data Generation")
-        upstream.track("GraphRAG Indexing (openai/gpt-oss-120b)", calls=27, prompt_tokens=65888, output_tokens=43336, stage="Indexing")
-        upstream.track("GraphRAG Indexing Embeddings (mistral)", calls=5, prompt_tokens=8878, output_tokens=0, model="mistral", stage="Indexing")
-        upstream.track("Evaluation (Ground Truth) (openai/gpt-oss-120b)", calls=12, prompt_tokens=1766, output_tokens=18033, stage="Evaluation")
-        upstream.track("Evaluation (GraphRAG Search) (openai/gpt-oss-120b)", calls=11, prompt_tokens=70910, output_tokens=14361, stage="Evaluation")
-        upstream.track("Evaluation Embeddings (mistral)", calls=9, prompt_tokens=709, output_tokens=0, model="mistral", stage="Evaluation")
-        upstream.track("Evaluation (Judge) (openai/gpt-oss-120b)", calls=12, prompt_tokens=24274, output_tokens=4706, stage="Evaluation")
+        upstream_tracker = TokenCostTracker(print_to_console=False)
+        upstream_tracker.track("GuideLLM Benchmark (openai/gpt-oss-120b)", calls=49, prompt_tokens=25088, output_tokens=12544, stage="Pre-Pipeline")
+        upstream_tracker.track("Data Generation (java) (openai/gpt-oss-120b)", calls=2, prompt_tokens=1592, output_tokens=765, stage="Data Generation")
+        upstream_tracker.track("GraphRAG Indexing (openai/gpt-oss-120b)", calls=27, prompt_tokens=65888, output_tokens=43336, stage="Indexing")
+        upstream_tracker.track("GraphRAG Indexing Embeddings (mistral)", calls=5, prompt_tokens=8878, output_tokens=0, model="mistral", stage="Indexing")
+        upstream_tracker.track("Evaluation (Ground Truth) (openai/gpt-oss-120b)", calls=12, prompt_tokens=1766, output_tokens=18033, stage="Evaluation")
+        upstream_tracker.track("Evaluation (GraphRAG Search) (openai/gpt-oss-120b)", calls=11, prompt_tokens=70910, output_tokens=14361, stage="Evaluation")
+        upstream_tracker.track("Evaluation Embeddings (mistral)", calls=9, prompt_tokens=709, output_tokens=0, model="mistral", stage="Evaluation")
+        upstream_tracker.track("Evaluation (Judge) (openai/gpt-oss-120b)", calls=12, prompt_tokens=24274, output_tokens=4706, stage="Evaluation")
         # Stale analysis records from an old run that MUST be filtered out
-        upstream.track("GraphRAG Local Search (openai/gpt-oss-120b)", calls=99, prompt_tokens=99999, output_tokens=99999)
-        upstream.track("GraphRAG Embeddings (mistral)", calls=99, prompt_tokens=99999, output_tokens=0, model="mistral")
+        upstream_tracker.track("GraphRAG Local Search (openai/gpt-oss-120b)", calls=99, prompt_tokens=99999, output_tokens=99999)
+        upstream_tracker.track("GraphRAG Embeddings (mistral)", calls=99, prompt_tokens=99999, output_tokens=0, model="mistral")
 
-        analysis = TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
-        analysis.track("GraphRAG Local Search (openai/gpt-oss-120b)", calls=8, prompt_tokens=56000, output_tokens=18000)
-        analysis.track("GraphRAG Chat (openai/gpt-oss-120b)", calls=4, prompt_tokens=60948, output_tokens=14633)
-        analysis.track("GraphRAG Embeddings (mistral)", calls=8, prompt_tokens=2800, output_tokens=0, model="mistral")
+        analysis_tracker = TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
+        analysis_tracker.track("GraphRAG Local Search (openai/gpt-oss-120b)", calls=8, prompt_tokens=56000, output_tokens=18000)
+        analysis_tracker.track("GraphRAG Chat (openai/gpt-oss-120b)", calls=4, prompt_tokens=60948, output_tokens=14633)
+        analysis_tracker.track("GraphRAG Embeddings (mistral)", calls=8, prompt_tokens=2800, output_tokens=0, model="mistral")
 
-        analysis.merge(upstream, current_stage="Analysis")
+        analysis_tracker.merge(upstream_tracker, current_stage="Analysis")
 
         # Stale analysis was skipped, current analysis kept
-        self.assertEqual(analysis.records["GraphRAG Local Search (openai/gpt-oss-120b)"]["calls"], 8)
-        self.assertEqual(analysis.records["GraphRAG Embeddings (mistral)"]["calls"], 8)
+        self.assertEqual(analysis_tracker.records["GraphRAG Local Search (openai/gpt-oss-120b)"]["calls"], 8)
+        self.assertEqual(analysis_tracker.records["GraphRAG Embeddings (mistral)"]["calls"], 8)
         # Benchmark and Evaluation were kept
-        self.assertEqual(analysis.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]["calls"], 49)
-        self.assertEqual(analysis.records["Evaluation (Judge) (openai/gpt-oss-120b)"]["calls"], 12)
+        self.assertEqual(analysis_tracker.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]["calls"], 49)
+        self.assertEqual(analysis_tracker.records["Evaluation (Judge) (openai/gpt-oss-120b)"]["calls"], 12)
         # Hosted mistral embeddings cost $0.10 / 1M tokens
-        self.assertAlmostEqual(analysis.records["GraphRAG Indexing Embeddings (mistral)"]["cost"], 8878 * 0.10e-6, places=7)
-        self.assertAlmostEqual(analysis.records["Evaluation Embeddings (mistral)"]["cost"], 709 * 0.10e-6, places=7)
-        self.assertAlmostEqual(analysis.records["GraphRAG Embeddings (mistral)"]["cost"], 2800 * 0.10e-6, places=7)
+        self.assertAlmostEqual(analysis_tracker.records["GraphRAG Indexing Embeddings (mistral)"]["cost"], 8878 * 0.10e-6, places=7)
+        self.assertAlmostEqual(analysis_tracker.records["Evaluation Embeddings (mistral)"]["cost"], 709 * 0.10e-6, places=7)
+        self.assertAlmostEqual(analysis_tracker.records["GraphRAG Embeddings (mistral)"]["cost"], 2800 * 0.10e-6, places=7)
 
         # Verify canonical stage order in format_summary()
-        summary = analysis.format_summary()
-        pos_bench = summary.index("GuideLLM Benchmark")
-        pos_dg = summary.index("Data Generation (java)")
-        pos_idx = summary.index("GraphRAG Indexing (openai/gpt-oss-120b)")
-        pos_eval = summary.index("Evaluation (Ground Truth)")
-        pos_anal = summary.index("GraphRAG Local Search")
-        self.assertLess(pos_bench, pos_dg)
-        self.assertLess(pos_dg, pos_idx)
-        self.assertLess(pos_idx, pos_eval)
-        self.assertLess(pos_eval, pos_anal)
+        summary = analysis_tracker.format_summary()
+        benchmark_position = summary.index("GuideLLM Benchmark")
+        data_generation_position = summary.index("Data Generation (java)")
+        indexing_position = summary.index("GraphRAG Indexing (openai/gpt-oss-120b)")
+        evaluation_position = summary.index("Evaluation (Ground Truth)")
+        analysis_position = summary.index("GraphRAG Local Search")
+        self.assertLess(benchmark_position, data_generation_position)
+        self.assertLess(data_generation_position, indexing_position)
+        self.assertLess(indexing_position, evaluation_position)
+        self.assertLess(evaluation_position, analysis_position)
 
         # Verify download_from_mlflow queries Pre-Pipeline + Data Generation + Indexing + Evaluation for Analysis
         seen_stages = []
@@ -1699,9 +1704,9 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
                 seen_stages.append(tags.get("stage"))
             return None
         mock_loader.download.side_effect = capture_download
-        fresh = TokenCostTracker(print_to_console=False)
+        fresh_tracker = TokenCostTracker(print_to_console=False)
         with patch("loaders.default_asset_loader.DefaultAssetLoader", return_value=mock_loader):
-            fresh.download_from_mlflow(git_slug="org-repo-main", current_stage="Analysis", only_current_run=False)
+            fresh_tracker.download_from_mlflow(git_slug="org-repo-main", current_stage="Analysis", only_current_run=False)
         self.assertEqual(seen_stages, ["Pre-Pipeline", "Data Generation", "Indexing", "Evaluation"])
 
     def test_extract_benchmark_tokens_from_file_is_idempotent_and_populates_report(self):
@@ -1709,8 +1714,8 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
         from utils.token_tracker import extract_benchmark_tokens
         from utils.graphrag_utils import DependencyAnalyzer
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            bench_payload = {
+        with tempfile.TemporaryDirectory() as temp_dir:
+            benchmark_payload = {
                 "best_concurrency": 2,
                 "api_base": "https://vllm.example.com/v1",
                 "model": "openai/gpt-oss-120b",
@@ -1722,30 +1727,30 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
                 ],
                 "duration_seconds": 307.83,
             }
-            with open(os.path.join(tmp_dir, "benchmark_results.json"), "w", encoding="utf-8") as f:
-                json.dump(bench_payload, f)
+            with open(os.path.join(temp_dir, "benchmark_results.json"), "w", encoding="utf-8") as benchmark_file:
+                json.dump(benchmark_payload, benchmark_file)
 
             tracker = TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
-            self.assertTrue(extract_benchmark_tokens([tmp_dir], tracker))
+            self.assertTrue(extract_benchmark_tokens([temp_dir], tracker))
             # Idempotent second call must not double-count
-            self.assertFalse(extract_benchmark_tokens([tmp_dir], tracker))
+            self.assertFalse(extract_benchmark_tokens([temp_dir], tracker))
 
-            rec = tracker.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]
-            self.assertEqual(rec["calls"], 49)
-            self.assertEqual(rec["prompt_tokens"], 25088)
-            self.assertEqual(rec["output_tokens"], 12544)
+            benchmark_record = tracker.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]
+            self.assertEqual(benchmark_record["calls"], 49)
+            self.assertEqual(benchmark_record["prompt_tokens"], 25088)
+            self.assertEqual(benchmark_record["output_tokens"], 12544)
             # 25,088 * $0.15/1M + 12,544 * $0.60/1M = $0.0037632 + $0.0075264 = $0.0112896
-            self.assertAlmostEqual(rec["cost"], 0.0112896, places=6)
+            self.assertAlmostEqual(benchmark_record["cost"], 0.0112896, places=6)
 
             # Also verify DependencyAnalyzer._ensure_metrics_extracted extracts benchmark tokens automatically
-            tracker2 = TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
+            second_tracker = TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
             with patch.object(DependencyAnalyzer, "_setup_configuration"), \
                  patch.object(DependencyAnalyzer, "_setup_search"), \
                  patch.object(DependencyAnalyzer, "_setup_prompts"):
-                analyzer = DependencyAnalyzer(root_dir=tmp_dir, token_tracker=tracker2)
-                analyzer._ensure_metrics_extracted([tmp_dir])
-            self.assertIn("GuideLLM Benchmark (openai/gpt-oss-120b)", tracker2.records)
-            self.assertEqual(tracker2.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]["calls"], 49)
+                analyzer = DependencyAnalyzer(root_dir=temp_dir, token_tracker=second_tracker)
+                analyzer._ensure_metrics_extracted([temp_dir])
+            self.assertIn("GuideLLM Benchmark (openai/gpt-oss-120b)", second_tracker.records)
+            self.assertEqual(second_tracker.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]["calls"], 49)
 
 
 

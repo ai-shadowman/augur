@@ -47,13 +47,13 @@ class UpsertModelPricingRequest(BaseModel):
 @router.get("")
 def get_pricing_route(request: Request) -> dict[str, Any]:
     """Return the effective model pricing catalog (built-in + overrides + env)."""
-    ns = get_active_namespace(request)
-    ws = get_active_workspace(request)
+    namespace = get_active_namespace(request)
+    workspace = get_active_workspace(request)
     try:
-        return list_model_pricing(namespace=ns, workspace=ws)
-    except Exception as exc:
+        return list_model_pricing(namespace=namespace, workspace=workspace)
+    except Exception as error:
         logger.exception("Failed to list model pricing")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
 
 @router.post("")
@@ -73,8 +73,8 @@ def post_pricing_route(body: UpsertModelPricingRequest, request: Request) -> dic
 
     try:
         input_per_1m = float(body.input_per_1m)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="input_per_1m must be a number.") from exc
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail="input_per_1m must be a number.") from error
     if not math.isfinite(input_per_1m) or input_per_1m < 0.0:
         raise HTTPException(status_code=422, detail="input_per_1m must be >= 0.")
 
@@ -88,14 +88,14 @@ def post_pricing_route(body: UpsertModelPricingRequest, request: Request) -> dic
     else:
         try:
             output_per_1m = float(body.output_per_1m)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail="output_per_1m must be a number.") from exc
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=422, detail="output_per_1m must be a number.") from error
         if not math.isfinite(output_per_1m) or output_per_1m < 0.0:
             raise HTTPException(status_code=422, detail="output_per_1m must be >= 0.")
 
-    aliases = [str(a).strip() for a in (body.aliases or []) if str(a).strip()]
-    ns = get_active_namespace(request)
-    ws = get_active_workspace(request)
+    aliases = [str(alias).strip() for alias in (body.aliases or []) if str(alias).strip()]
+    namespace = get_active_namespace(request)
+    workspace = get_active_workspace(request)
     try:
         return upsert_model_pricing(
             {
@@ -106,14 +106,14 @@ def post_pricing_route(body: UpsertModelPricingRequest, request: Request) -> dic
                 "output_per_1m": output_per_1m,
                 "aliases": aliases,
             },
-            namespace=ns,
-            workspace=ws,
+            namespace=namespace,
+            workspace=workspace,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except Exception as exc:
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except Exception as error:
         logger.exception("Failed to upsert model pricing")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
 
 @router.delete("")
@@ -122,17 +122,17 @@ def delete_pricing_route(
     model: str = Query(..., min_length=1, description="Model ID to delete or reset to default"),
 ) -> dict[str, Any]:
     """Delete a custom model or reset an overridden built-in model back to factory default."""
-    clean_model = (model or "").strip()
-    if not clean_model:
+    model_id = (model or "").strip()
+    if not model_id:
         raise HTTPException(status_code=422, detail="model is required.")
-    ns = get_active_namespace(request)
-    ws = get_active_workspace(request)
+    namespace = get_active_namespace(request)
+    workspace = get_active_workspace(request)
     try:
-        return delete_model_pricing(clean_model, namespace=ns, workspace=ws)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc.args[0] if exc.args else exc)) from exc
-    except Exception as exc:
+        return delete_model_pricing(model_id, namespace=namespace, workspace=workspace)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error.args[0] if error.args else error)) from error
+    except Exception as error:
         logger.exception("Failed to delete/reset model pricing")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=str(error)) from error

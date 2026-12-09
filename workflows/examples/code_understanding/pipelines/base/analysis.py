@@ -247,13 +247,13 @@ class AnalysisPipeline:
                         current_stage="Analysis",
                         only_current_run=False,
                     )
-                except Exception as e:
-                    logging.debug(f"Failed to download tokens from MLflow in analysis: {e}")
+                except Exception as error:
+                    logging.debug(f"Failed to download tokens from MLflow in analysis: {error}")
                 try:
                     from utils.token_tracker import extract_benchmark_tokens
                     extract_benchmark_tokens(candidate_dirs, analyzer.token_tracker)
-                except Exception as e:
-                    logging.debug(f"Benchmark token extraction in analysis: {e}")
+                except Exception as error:
+                    logging.debug(f"Benchmark token extraction in analysis: {error}")
         except Exception as e:
             logging.debug(f"TokenCostTracker handling in analysis: {e}")
 
@@ -467,16 +467,20 @@ class AnalysisPipeline:
             except Exception:
                 dur_tracker = None
 
-            cm = dur_tracker.measure(stage="Analysis", step="Adhoc Query") if dur_tracker else nullcontext()
-            had_litellm_cb = getattr(analyzer.token_tracker, "_litellm_callback", None) is not None
-            had_openai_cb = bool(getattr(analyzer.token_tracker, "_openai_tracking_enabled", False))
+            duration_context = dur_tracker.measure(stage="Analysis", step="Adhoc Query") if dur_tracker else nullcontext()
+            had_litellm_callbacks = getattr(analyzer.token_tracker, "_litellm_callback", None) is not None
+            had_openai_tracking = bool(getattr(analyzer.token_tracker, "_openai_tracking_enabled", False))
             if hasattr(analyzer, "token_tracker") and analyzer.token_tracker:
-                if not had_litellm_cb and hasattr(analyzer.token_tracker, "enable_litellm_callbacks"):
-                    analyzer.token_tracker.enable_litellm_callbacks(category="GraphRAG Global Search" if use_global else "GraphRAG Local Search")
-                if not had_openai_cb and hasattr(analyzer.token_tracker, "enable_openai_tracking"):
-                    analyzer.token_tracker.enable_openai_tracking(category="GraphRAG Global Search" if use_global else "GraphRAG Local Search")
+                if not had_litellm_callbacks and hasattr(analyzer.token_tracker, "enable_litellm_callbacks"):
+                    analyzer.token_tracker.enable_litellm_callbacks(
+                        category="GraphRAG Global Search" if use_global else "GraphRAG Local Search"
+                    )
+                if not had_openai_tracking and hasattr(analyzer.token_tracker, "enable_openai_tracking"):
+                    analyzer.token_tracker.enable_openai_tracking(
+                        category="GraphRAG Global Search" if use_global else "GraphRAG Local Search"
+                    )
             try:
-                with cm:
+                with duration_context:
                     result = asyncio.run(analyzer.query_with_llm(
                         question + postamble,
                         retry_count=retry_count,
@@ -485,9 +489,9 @@ class AnalysisPipeline:
                     ))
             finally:
                 if hasattr(analyzer, "token_tracker") and analyzer.token_tracker:
-                    if not had_openai_cb and hasattr(analyzer.token_tracker, "disable_openai_tracking"):
+                    if not had_openai_tracking and hasattr(analyzer.token_tracker, "disable_openai_tracking"):
                         analyzer.token_tracker.disable_openai_tracking()
-                    if not had_litellm_cb and hasattr(analyzer.token_tracker, "disable_litellm_callbacks"):
+                    if not had_litellm_callbacks and hasattr(analyzer.token_tracker, "disable_litellm_callbacks"):
                         analyzer.token_tracker.disable_litellm_callbacks()
 
             try:

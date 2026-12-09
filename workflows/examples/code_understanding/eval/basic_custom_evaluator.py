@@ -57,10 +57,10 @@ Respond ONLY with valid JSON in this exact format:
         """Scores a single (question, reference, actual) triple using JUDGE_LLM via LiteLLM."""
         try:
             from utils.token_tracker import TokenCostTracker
-            tracker = TokenCostTracker.get_instance()
-            if getattr(tracker, "_litellm_callback", None) is None:
-                tracker.enable_litellm_callbacks(category="Evaluation (Judge)")
-            tracker.set_category("Evaluation (Judge)")
+            token_tracker = TokenCostTracker.get_instance()
+            if getattr(token_tracker, "_litellm_callback", None) is None:
+                token_tracker.enable_litellm_callbacks(category="Evaluation (Judge)")
+            token_tracker.set_category("Evaluation (Judge)")
         except Exception:
             pass
         try:
@@ -118,18 +118,18 @@ Respond ONLY with valid JSON in this exact format:
             analyzer = DependencyAnalyzer(root_dir=graphrag_source_dir, git_slug=git_slug or "", multi_repo=multi_repo)
             try:
                 from utils.token_tracker import TokenCostTracker
-                tracker = TokenCostTracker.get_instance()
-                if getattr(tracker, "_litellm_callback", None) is None:
-                    tracker.enable_litellm_callbacks(category="Evaluation (GraphRAG Search)")
-                tracker.set_category("Evaluation (GraphRAG Search)")
+                token_tracker = TokenCostTracker.get_instance()
+                if getattr(token_tracker, "_litellm_callback", None) is None:
+                    token_tracker.enable_litellm_callbacks(category="Evaluation (GraphRAG Search)")
+                token_tracker.set_category("Evaluation (GraphRAG Search)")
             except Exception:
-                tracker = None
+                token_tracker = None
 
             actual_answer = asyncio.run(analyzer.query_with_llm(input))
 
             repo_context = build_repo_context(graphrag_source_dir)
-            if tracker is not None:
-                tracker.set_category("Evaluation (Ground Truth)")
+            if token_tracker is not None:
+                token_tracker.set_category("Evaluation (Ground Truth)")
 
             reference_response = completion(
                 **_llm_kwargs("GROUND_TRUTH"),
@@ -150,8 +150,8 @@ Respond ONLY with valid JSON in this exact format:
 
             reference_answer = reference_response.choices[0].message.content
 
-            if tracker is not None:
-                tracker.set_category("Evaluation (Judge)")
+            if token_tracker is not None:
+                token_tracker.set_category("Evaluation (Judge)")
             judge_response = completion(
                 **_llm_kwargs("JUDGE"),
                 messages=[
@@ -220,15 +220,15 @@ Respond ONLY with valid JSON in this exact format:
         """
         from loaders.default_asset_loader import DefaultAssetLoader
 
-        df = pd.read_csv(eval_dataset_file)
+        dataset_dataframe = pd.read_csv(eval_dataset_file)
 
         analyzer = DependencyAnalyzer(root_dir=graphrag_source_dir, git_slug=git_slug or "", multi_repo=multi_repo)
 
-        df["inputs"] = df.apply(
-            lambda row: (
-                f"{row['question']}\n\n**Example format:**\n{row['one_shot_example']}"
-                if pd.notna(row.get("one_shot_example")) and str(row.get("one_shot_example", "")).strip()
-                else str(row["question"])
+        dataset_dataframe["inputs"] = dataset_dataframe.apply(
+            lambda dataset_row: (
+                f"{dataset_row['question']}\n\n**Example format:**\n{dataset_row['one_shot_example']}"
+                if pd.notna(dataset_row.get("one_shot_example")) and str(dataset_row.get("one_shot_example", "")).strip()
+                else str(dataset_row["question"])
             ),
             axis=1,
         )
@@ -237,15 +237,15 @@ Respond ONLY with valid JSON in this exact format:
 
         try:
             from utils.token_tracker import TokenCostTracker
-            eval_tracker = TokenCostTracker.get_instance()
-            if getattr(eval_tracker, "_litellm_callback", None) is None:
-                eval_tracker.enable_litellm_callbacks(category="Evaluation (Ground Truth)")
+            evaluation_token_tracker = TokenCostTracker.get_instance()
+            if getattr(evaluation_token_tracker, "_litellm_callback", None) is None:
+                evaluation_token_tracker.enable_litellm_callbacks(category="Evaluation (Ground Truth)")
         except Exception:
-            eval_tracker = None
+            evaluation_token_tracker = None
 
         def _ground_truth(input_text):
-            if eval_tracker is not None:
-                eval_tracker.set_category("Evaluation (Ground Truth)")
+            if evaluation_token_tracker is not None:
+                evaluation_token_tracker.set_category("Evaluation (Ground Truth)")
             try:
                 return completion(
                     **_llm_kwargs("GROUND_TRUTH"),
@@ -263,30 +263,30 @@ Respond ONLY with valid JSON in this exact format:
                         },
                     ],
                 ).choices[0].message.content
-            except Exception as e:
-                logging.error(f"Ground truth LLM failed: {e}")
+            except Exception as error:
+                logging.error(f"Ground truth LLM failed: {error}")
                 return "Could not process query"
 
-        df["targets"] = df["inputs"].apply(_ground_truth)
+        dataset_dataframe["targets"] = dataset_dataframe["inputs"].apply(_ground_truth)
 
-        def _query(row):
-            if eval_tracker is not None:
-                eval_tracker.set_category("Evaluation (GraphRAG Search)")
-            global_val = row.get("global_query", False)
-            use_global = bool(global_val) if pd.notna(global_val) else False
+        def _query(dataset_row):
+            if evaluation_token_tracker is not None:
+                evaluation_token_tracker.set_category("Evaluation (GraphRAG Search)")
+            raw_global_flag = dataset_row.get("global_query", False)
+            use_global = bool(raw_global_flag) if pd.notna(raw_global_flag) else False
             try:
-                return asyncio.run(analyzer.query_with_llm(row["inputs"], use_global=use_global))
-            except Exception as e:
-                logging.error(f"GraphRAG query failed: {e}")
-                return f"ERROR: {e}"
+                return asyncio.run(analyzer.query_with_llm(dataset_row["inputs"], use_global=use_global))
+            except Exception as error:
+                logging.error(f"GraphRAG query failed: {error}")
+                return f"ERROR: {error}"
 
-        df["predictions"] = df.apply(_query, axis=1)
+        dataset_dataframe["predictions"] = dataset_dataframe.apply(_query, axis=1)
 
-        _METRIC_KEYS = ["faithfulness", "answer_relevance", "answer_similarity", "answer_correctness", "reasoning"]
+        metric_keys = ["faithfulness", "answer_relevance", "answer_similarity", "answer_correctness", "reasoning"]
 
-        def _judge(row):
-            if eval_tracker is not None:
-                eval_tracker.set_category("Evaluation (Judge)")
+        def _judge(dataset_row):
+            if evaluation_token_tracker is not None:
+                evaluation_token_tracker.set_category("Evaluation (Judge)")
             try:
                 response = completion(
                     **_llm_kwargs("JUDGE"),
@@ -294,28 +294,28 @@ Respond ONLY with valid JSON in this exact format:
                         {
                             "role": "user",
                             "content": self._JUDGE_PROMPT.format(
-                                question=row["inputs"],
-                                reference=row["targets"],
-                                actual=row["predictions"],
+                                question=dataset_row["inputs"],
+                                reference=dataset_row["targets"],
+                                actual=dataset_row["predictions"],
                             ),
                         }
                     ],
                 )
-                result = extract_json_from_string(response.choices[0].message.content)
-                if not isinstance(result, dict):
+                parsed_result = extract_json_from_string(response.choices[0].message.content)
+                if not isinstance(parsed_result, dict):
                     logging.error("Judge LLM returned no valid JSON object")
-                return result if isinstance(result, dict) else {k: None for k in _METRIC_KEYS}
-            except Exception as e:
-                logging.error(f"Judge LLM failed: {e}")
-                return {k: None for k in _METRIC_KEYS}
+                return parsed_result if isinstance(parsed_result, dict) else {metric_key: None for metric_key in metric_keys}
+            except Exception as error:
+                logging.error(f"Judge LLM failed: {error}")
+                return {metric_key: None for metric_key in metric_keys}
 
-        metrics_df = pd.DataFrame(df.apply(_judge, axis=1).tolist(), index=df.index)
-        for col in metrics_df.columns:
-            df[col] = metrics_df[col]
+        scored_metrics_dataframe = pd.DataFrame(dataset_dataframe.apply(_judge, axis=1).tolist(), index=dataset_dataframe.index)
+        for column_name in scored_metrics_dataframe.columns:
+            dataset_dataframe[column_name] = scored_metrics_dataframe[column_name]
 
-        df["answer"] = df["predictions"]
-        df = df.rename(columns={"targets": "reference"})
-        df = df.drop(columns=["inputs", "predictions", "reference_answer"], errors="ignore")
+        dataset_dataframe["answer"] = dataset_dataframe["predictions"]
+        dataset_dataframe = dataset_dataframe.rename(columns={"targets": "reference"})
+        dataset_dataframe = dataset_dataframe.drop(columns=["inputs", "predictions", "reference_answer"], errors="ignore")
 
         from utils import code_utils
         slug = git_slug or code_utils.generate_slug_from_repo(git_repo, git_branch)
@@ -330,11 +330,11 @@ Respond ONLY with valid JSON in this exact format:
 
         )
 
-        df["git_slug"] = slug
+        dataset_dataframe["git_slug"] = slug
 
         result_file = os.path.join(tempfile.gettempdir(), f"code_understanding_results_{slug}.csv")
 
-        df.to_csv(result_file, index=False)
+        dataset_dataframe.to_csv(result_file, index=False)
 
         DefaultAssetLoader().log_results(
             result_file,
@@ -342,4 +342,4 @@ Respond ONLY with valid JSON in this exact format:
             tags={"category": "evaluation", "git_slug": slug},
         )
 
-        return df
+        return dataset_dataframe

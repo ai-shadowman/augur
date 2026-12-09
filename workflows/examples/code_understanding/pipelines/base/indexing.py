@@ -346,7 +346,7 @@ def evaluate_graphrag_index(graphrag_source_path: str, git_repo: str, git_branch
     git_branch = git_branch or os.getenv("GIT_BRANCH", "main")
     git_slug = generate_git_slug(git_repo, git_branch) if git_repo else None
 
-    dur_tracker = None
+    duration_tracker = None
     token_tracker = None
     candidate_dirs = [
         graphrag_source_path,
@@ -355,24 +355,24 @@ def evaluate_graphrag_index(graphrag_source_path: str, git_repo: str, git_branch
     ]
     try:
         from utils.duration_tracker import DurationTracker, find_all_telemetry_files
-        dur_tracker = DurationTracker.get_instance(git_slug=git_slug, git_repo=git_repo)
+        duration_tracker = DurationTracker.get_instance(git_slug=git_slug, git_repo=git_repo)
 
-        for dur_file in find_all_telemetry_files(candidate_dirs, "durations.json"):
-            dur_tracker.load_and_merge(dur_file, current_stage="Evaluation")
-            if not git_slug and dur_tracker.git_slug:
-                git_slug = dur_tracker.git_slug
-            if not git_repo and dur_tracker.git_repo:
-                git_repo = dur_tracker.git_repo
+        for duration_file in find_all_telemetry_files(candidate_dirs, "durations.json"):
+            duration_tracker.load_and_merge(duration_file, current_stage="Evaluation")
+            if not git_slug and duration_tracker.git_slug:
+                git_slug = duration_tracker.git_slug
+            if not git_repo and duration_tracker.git_repo:
+                git_repo = duration_tracker.git_repo
         try:
-            dur_tracker.download_from_mlflow(git_slug=git_slug, multi_repo=multi_repo, current_stage="Evaluation")
-        except Exception as e:
-            logging.debug(f"Failed to download durations from MLflow in evaluation: {e}")
+            duration_tracker.download_from_mlflow(git_slug=git_slug, multi_repo=multi_repo, current_stage="Evaluation")
+        except Exception as error:
+            logging.debug(f"Failed to download durations from MLflow in evaluation: {error}")
         try:
-            dur_tracker.record_pod_creation_overhead(stage="Evaluation")
-        except Exception as e:
-            logging.debug(f"Failed to record pod creation overhead in evaluation: {e}")
-    except Exception as e:
-        logging.debug(f"DurationTracker handling in evaluate_graphrag_index: {e}")
+            duration_tracker.record_pod_creation_overhead(stage="Evaluation")
+        except Exception as error:
+            logging.debug(f"Failed to record pod creation overhead in evaluation: {error}")
+    except Exception as error:
+        logging.debug(f"DurationTracker handling in evaluate_graphrag_index: {error}")
 
     try:
         from utils.token_tracker import TokenCostTracker
@@ -382,8 +382,8 @@ def evaluate_graphrag_index(graphrag_source_path: str, git_repo: str, git_branch
             token_tracker.git_slug = git_slug
         if git_repo and not token_tracker.git_repo:
             token_tracker.git_repo = git_repo
-        for tok_file in find_all_telemetry_files(candidate_dirs, "tokens.json"):
-            token_tracker.load_and_merge(tok_file, current_stage="Evaluation")
+        for tokens_file in find_all_telemetry_files(candidate_dirs, "tokens.json"):
+            token_tracker.load_and_merge(tokens_file, current_stage="Evaluation")
             if not git_slug and token_tracker.git_slug:
                 git_slug = token_tracker.git_slug
             if not git_repo and token_tracker.git_repo:
@@ -395,57 +395,62 @@ def evaluate_graphrag_index(graphrag_source_path: str, git_repo: str, git_branch
                 current_stage="Evaluation",
                 only_current_run=False,
             )
-        except Exception as e:
-            logging.debug(f"Failed to download tokens from MLflow in evaluation: {e}")
-    except Exception as e:
-        logging.debug(f"TokenCostTracker handling in evaluate_graphrag_index: {e}")
+        except Exception as error:
+            logging.debug(f"Failed to download tokens from MLflow in evaluation: {error}")
+    except Exception as error:
+        logging.debug(f"TokenCostTracker handling in evaluate_graphrag_index: {error}")
 
     try:
         already_measuring = False
-        if dur_tracker and hasattr(dur_tracker, "_active_measurements"):
+        if duration_tracker and hasattr(duration_tracker, "_active_measurements"):
             already_measuring = any(
-                m.get("step") == "GraphRAG Evaluation" for m in dur_tracker._active_measurements
+                measurement.get("step") == "GraphRAG Evaluation"
+                for measurement in duration_tracker._active_measurements
             )
 
-        eval_cm = nullcontext() if (not dur_tracker or already_measuring) else dur_tracker.measure(stage="Evaluation", step="GraphRAG Evaluation")
-        with eval_cm:
+        evaluation_duration_context = (
+            nullcontext()
+            if (not duration_tracker or already_measuring)
+            else duration_tracker.measure(stage="Evaluation", step="GraphRAG Evaluation")
+        )
+        with evaluation_duration_context:
             results = DefaultCustomEvaluator().evaluate_with_dataset(graphrag_source_path,
                                                                      git_repo, git_branch,
                                                                      multi_repo=multi_repo)
 
         logging.info("GraphRAG index evaluation complete.")
 
-        if dur_tracker:
-            for save_dir in [graphrag_source_path, os.path.join(graphrag_source_path, "output")]:
+        if duration_tracker:
+            for output_directory in [graphrag_source_path, os.path.join(graphrag_source_path, "output")]:
                 try:
-                    dur_tracker.save_to_file(os.path.join(save_dir, "durations.json"))
-                except Exception as e:
-                    logging.debug(f"Failed to save durations to {save_dir}: {e}")
+                    duration_tracker.save_to_file(os.path.join(output_directory, "durations.json"))
+                except Exception as error:
+                    logging.debug(f"Failed to save durations to {output_directory}: {error}")
             try:
-                dur_tracker.upload_to_mlflow(git_slug=git_slug, stage="Evaluation", multi_repo=multi_repo)
-            except Exception as e:
-                logging.debug(f"Failed to upload evaluation durations to MLflow: {e}")
+                duration_tracker.upload_to_mlflow(git_slug=git_slug, stage="Evaluation", multi_repo=multi_repo)
+            except Exception as error:
+                logging.debug(f"Failed to upload evaluation durations to MLflow: {error}")
             try:
-                summary = dur_tracker.format_summary()
-                logging.info("\n" + summary)
-            except Exception as e:
-                logging.debug(f"Failed to log duration summary in evaluation: {e}")
+                duration_summary = duration_tracker.format_summary()
+                logging.info("\n" + duration_summary)
+            except Exception as error:
+                logging.debug(f"Failed to log duration summary in evaluation: {error}")
 
         if token_tracker:
-            for save_dir in [graphrag_source_path, os.path.join(graphrag_source_path, "output")]:
+            for output_directory in [graphrag_source_path, os.path.join(graphrag_source_path, "output")]:
                 try:
-                    token_tracker.save_to_file(os.path.join(save_dir, "tokens.json"))
-                except Exception as e:
-                    logging.debug(f"Failed to save evaluation tokens to {save_dir}: {e}")
+                    token_tracker.save_to_file(os.path.join(output_directory, "tokens.json"))
+                except Exception as error:
+                    logging.debug(f"Failed to save evaluation tokens to {output_directory}: {error}")
             try:
                 token_tracker.upload_to_mlflow(git_slug=git_slug, stage="Evaluation", multi_repo=multi_repo)
-            except Exception as e:
-                logging.debug(f"Failed to upload evaluation tokens to MLflow: {e}")
+            except Exception as error:
+                logging.debug(f"Failed to upload evaluation tokens to MLflow: {error}")
             try:
-                tok_summary = token_tracker.format_summary()
-                logging.info("\n" + tok_summary)
-            except Exception as e:
-                logging.debug(f"Failed to log token summary in evaluation: {e}")
+                token_summary = token_tracker.format_summary()
+                logging.info("\n" + token_summary)
+            except Exception as error:
+                logging.debug(f"Failed to log token summary in evaluation: {error}")
 
         return results
 

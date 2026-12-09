@@ -11,21 +11,21 @@ from unittest.mock import MagicMock, patch
 _TESTS_DIR = Path(__file__).resolve().parent
 _CODE_UNDERSTANDING_DIR = _TESTS_DIR.parent
 _REPO_ROOT = _CODE_UNDERSTANDING_DIR.parents[2]
-for _p in (str(_CODE_UNDERSTANDING_DIR), str(_REPO_ROOT), str(_REPO_ROOT / "ui")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+for search_path in (str(_CODE_UNDERSTANDING_DIR), str(_REPO_ROOT), str(_REPO_ROOT / "ui")):
+    if search_path not in sys.path:
+        sys.path.insert(0, search_path)
 
-for pkg_name in (
+for package_name in (
     "mlflow",
     "mlflow.tracking",
     "mlflow.version",
     "mlflow.metrics",
     "mlflow.metrics.genai",
 ):
-    if pkg_name not in sys.modules:
-        m = MagicMock()
-        m.__path__ = []
-        sys.modules[pkg_name] = m
+    if package_name not in sys.modules:
+        mock_module = MagicMock()
+        mock_module.__path__ = []
+        sys.modules[package_name] = mock_module
 
 
 class TestModelPricingCatalogAndResolution(unittest.TestCase):
@@ -119,9 +119,9 @@ class TestModelPricingCatalogAndResolution(unittest.TestCase):
         """MODEL_PRICING_OVERRIDES env JSON > MODEL_PRICING_FILE > saved overrides > built-in catalog."""
         from utils.model_pricing import invalidate_pricing_cache, resolve_model_pricing
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            file_override_path = os.path.join(tmp_dir, "custom_prices.json")
-            with open(file_override_path, "w", encoding="utf-8") as f:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            file_override_path = os.path.join(temp_dir, "custom_prices.json")
+            with open(file_override_path, "w", encoding="utf-8") as override_file:
                 json.dump(
                     {
                         "models": {
@@ -129,7 +129,7 @@ class TestModelPricingCatalogAndResolution(unittest.TestCase):
                             "my-airgapped-llm": {"input_per_1m": 0.75, "output_per_1m": 2.25, "category": "chat"},
                         }
                     },
-                    f,
+                    override_file,
                 )
 
             env_override_json = json.dumps(
@@ -189,7 +189,7 @@ class TestModelPricingCatalogAndResolution(unittest.TestCase):
 
     def test_litellm_zero_response_cost_recalculates_from_pricing_catalog(self):
         """When LiteLLM callback passes response_cost=0.0 for a local vLLM model, tracker computes catalog cost."""
-        import utils.token_tracker as tt_mod
+        import utils.token_tracker as token_tracker_module
         from utils.token_tracker import TokenCostTracker
 
         fake_litellm = MagicMock()
@@ -199,25 +199,27 @@ class TestModelPricingCatalogAndResolution(unittest.TestCase):
         fake_litellm.failure_callback = []
         fake_litellm._async_failure_callback = []
 
-        with patch.object(tt_mod, "HAS_LITELLM", True), patch.object(tt_mod, "litellm", fake_litellm):
+        with patch.object(token_tracker_module, "HAS_LITELLM", True), patch.object(
+            token_tracker_module, "litellm", fake_litellm
+        ):
             tracker = TokenCostTracker(print_to_console=False)
             tracker.enable_litellm_callbacks(category="Data Generation")
 
-            mock_resp = MagicMock()
-            mock_resp.model = "hosted_vllm/Qwen/Qwen3-32B"
-            mock_resp.usage.prompt_tokens = 100_000
-            mock_resp.usage.completion_tokens = 50_000
-            mock_resp._response_cost = 0.0
+            mock_response = MagicMock()
+            mock_response.model = "hosted_vllm/Qwen/Qwen3-32B"
+            mock_response.usage.prompt_tokens = 100_000
+            mock_response.usage.completion_tokens = 50_000
+            mock_response._response_cost = 0.0
 
             tracker._litellm_callback(
                 kwargs={"model": "hosted_vllm/Qwen/Qwen3-32B", "response_cost": 0.0},
-                completion_response=mock_resp,
+                completion_response=mock_response,
                 start_time=0.0,
                 end_time=1.0,
             )
 
-            rec = tracker.records["Data Generation (hosted_vllm/Qwen/Qwen3-32B)"]
-            self.assertGreater(rec["cost"], 0.0)
+            record = tracker.records["Data Generation (hosted_vllm/Qwen/Qwen3-32B)"]
+            self.assertGreater(record["cost"], 0.0)
 
 
 class TestModelPricingPersistenceServices(unittest.TestCase):
@@ -237,8 +239,8 @@ class TestModelPricingPersistenceServices(unittest.TestCase):
         )
         from utils.model_pricing import resolve_model_pricing
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            store_file = os.path.join(tmp_dir, "model_pricing_overrides.json")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store_file = os.path.join(temp_dir, "model_pricing_overrides.json")
             with patch.dict(
                 os.environ,
                 {
@@ -259,7 +261,9 @@ class TestModelPricingPersistenceServices(unittest.TestCase):
                     }
                 )
                 custom_item = next(
-                    m for m in after_add["models"] if m["model"] == "internal/rhel-coder-14b"
+                    model_entry
+                    for model_entry in after_add["models"]
+                    if model_entry["model"] == "internal/rhel-coder-14b"
                 )
                 self.assertEqual(custom_item["source"], "custom")
                 self.assertFalse(custom_item["has_builtin"])
@@ -276,7 +280,9 @@ class TestModelPricingPersistenceServices(unittest.TestCase):
                         "output_per_1m": 6.00,
                     }
                 )
-                gpt4o_item = next(m for m in after_override["models"] if m["model"] == "gpt-4o")
+                gpt4o_item = next(
+                    model_entry for model_entry in after_override["models"] if model_entry["model"] == "gpt-4o"
+                )
                 self.assertEqual(gpt4o_item["source"], "override")
                 self.assertTrue(gpt4o_item["has_builtin"])
                 self.assertAlmostEqual(gpt4o_item["builtin_input_per_1m"], 2.50)
@@ -284,14 +290,19 @@ class TestModelPricingPersistenceServices(unittest.TestCase):
 
                 # 3. Reset built-in override back to factory default via delete_model_pricing
                 after_reset = delete_model_pricing("gpt-4o")
-                gpt4o_reset = next(m for m in after_reset["models"] if m["model"] == "gpt-4o")
+                gpt4o_reset = next(
+                    model_entry for model_entry in after_reset["models"] if model_entry["model"] == "gpt-4o"
+                )
                 self.assertEqual(gpt4o_reset["source"], "builtin")
                 self.assertAlmostEqual(gpt4o_reset["input_per_1m"], 2.50)
 
                 # 4. Delete custom model removes it completely
-                after_del = delete_model_pricing("internal/rhel-coder-14b")
+                after_delete = delete_model_pricing("internal/rhel-coder-14b")
                 self.assertFalse(
-                    any(m["model"] == "internal/rhel-coder-14b" for m in after_del["models"])
+                    any(
+                        model_entry["model"] == "internal/rhel-coder-14b"
+                        for model_entry in after_delete["models"]
+                    )
                 )
 
                 # 5. Attempting to delete an unmodified built-in model raises ValueError
@@ -300,7 +311,9 @@ class TestModelPricingPersistenceServices(unittest.TestCase):
 
                 # Verify list_model_pricing reflects persisted state
                 listed = list_model_pricing()
-                self.assertTrue(any(m["model"] == "gpt-4o" for m in listed["models"]))
+                self.assertTrue(
+                    any(model_entry["model"] == "gpt-4o" for model_entry in listed["models"])
+                )
 
     def test_mlflow_asset_loader_persists_overrides_via_global_enrichments(self):
         """MlFlowAssetLoader saves and deletes model pricing overrides via register_enrichments."""
@@ -364,7 +377,10 @@ def _ensure_fastapi_test_stubs():
     class Request:
         def __init__(self, cookies=None, headers=None, path="/", method="GET"):
             self.cookies = cookies or {}
-            self.headers = {k.lower(): v for k, v in (headers or {}).items()}
+            self.headers = {
+                header_name.lower(): header_value
+                for header_name, header_value in (headers or {}).items()
+            }
             self.url = types.SimpleNamespace(path=path)
             self.method = method
 
@@ -382,30 +398,30 @@ def _ensure_fastapi_test_stubs():
             self.routes = []
 
         def get(self, path: str, **kwargs):
-            def _dec(fn):
-                self.routes.append(("GET", self.prefix + path, fn))
-                return fn
-            return _dec
+            def _decorator(handler):
+                self.routes.append(("GET", self.prefix + path, handler))
+                return handler
+            return _decorator
 
         def post(self, path: str, **kwargs):
-            def _dec(fn):
-                self.routes.append(("POST", self.prefix + path, fn))
-                return fn
-            return _dec
+            def _decorator(handler):
+                self.routes.append(("POST", self.prefix + path, handler))
+                return handler
+            return _decorator
 
         def delete(self, path: str, **kwargs):
-            def _dec(fn):
-                self.routes.append(("DELETE", self.prefix + path, fn))
-                return fn
-            return _dec
+            def _decorator(handler):
+                self.routes.append(("DELETE", self.prefix + path, handler))
+                return handler
+            return _decorator
 
     class FastAPI(APIRouter):
         def __init__(self, **kwargs):
             super().__init__()
             self.middlewares = []
 
-        def add_middleware(self, cls, **kwargs):
-            self.middlewares.append((cls, kwargs))
+        def add_middleware(self, middleware_class, **kwargs):
+            self.middlewares.append((middleware_class, kwargs))
 
         def include_router(self, router):
             self.routes.extend(router.routes)
@@ -423,15 +439,19 @@ def _ensure_fastapi_test_stubs():
 
     class BaseModel:
         def __init__(self, **kwargs):
-            for k, v in type(self).__dict__.items():
-                if k.startswith("_") or callable(v):
+            for field_name, field_value in type(self).__dict__.items():
+                if field_name.startswith("_") or callable(field_value):
                     continue
-                if isinstance(v, _FieldSpec):
-                    setattr(self, k, v.default_factory() if v.default_factory else v.default)
+                if isinstance(field_value, _FieldSpec):
+                    setattr(
+                        self,
+                        field_name,
+                        field_value.default_factory() if field_value.default_factory else field_value.default,
+                    )
                 else:
-                    setattr(self, k, v)
-            for k, v in kwargs.items():
-                setattr(self, k, v)
+                    setattr(self, field_name, field_value)
+            for field_name, field_value in kwargs.items():
+                setattr(self, field_name, field_value)
 
         def model_dump(self):
             return dict(self.__dict__)
@@ -445,7 +465,7 @@ def _ensure_fastapi_test_stubs():
     _fastapi_cors.CORSMiddleware = object
     _fastapi_resp.FileResponse = object
     _fastapi_resp.JSONResponse = object
-    _fastapi_static.StaticFiles = lambda **kw: kw
+    _fastapi_static.StaticFiles = lambda **static_kwargs: static_kwargs
     _pydantic.BaseModel = BaseModel
     _pydantic.Field = Field
     _starlette_base.BaseHTTPMiddleware = object
@@ -485,25 +505,25 @@ class TestModelPricingFastAPIRoutes(unittest.TestCase):
 
         # Verify ui/main.py registers /api/v2/model-pricing
         route_paths = {
-            getattr(r, "path", r[1] if isinstance(r, tuple) else "")
-            for r in getattr(ui_main.app, "routes", [])
+            getattr(route, "path", route[1] if isinstance(route, tuple) else "")
+            for route in getattr(ui_main.app, "routes", [])
         }
         self.assertIn("/api/v2/model-pricing", route_paths)
 
-        req = Request(headers={"X-CU-Namespace": "demo-ns"})
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            store_file = os.path.join(tmp_dir, "overrides.json")
+        request = Request(headers={"X-CU-Namespace": "demo-ns"})
+        with tempfile.TemporaryDirectory() as temp_dir:
+            store_file = os.path.join(temp_dir, "overrides.json")
             with patch.dict(
                 os.environ,
                 {"ASSET_LOADER": "local", "MODEL_PRICING_OVERRIDES_STORE": store_file},
                 clear=False,
             ):
-                initial = get_pricing_route(req)
-                self.assertIn("defaults", initial)
-                self.assertGreaterEqual(len(initial["models"]), 35)
+                initial_catalog = get_pricing_route(request)
+                self.assertIn("defaults", initial_catalog)
+                self.assertGreaterEqual(len(initial_catalog["models"]), 35)
 
                 # Validation rejects negative prices and invalid categories
-                with self.assertRaises(HTTPException) as neg_err:
+                with self.assertRaises(HTTPException) as negative_price_error:
                     post_pricing_route(
                         UpsertModelPricingRequest(
                             model="bad/model",
@@ -511,11 +531,11 @@ class TestModelPricingFastAPIRoutes(unittest.TestCase):
                             input_per_1m=-1.0,
                             output_per_1m=1.0,
                         ),
-                        req,
+                        request,
                     )
-                self.assertEqual(neg_err.exception.status_code, 422)
+                self.assertEqual(negative_price_error.exception.status_code, 422)
 
-                with self.assertRaises(HTTPException) as cat_err:
+                with self.assertRaises(HTTPException) as category_error:
                     post_pricing_route(
                         UpsertModelPricingRequest(
                             model="bad/model",
@@ -523,12 +543,12 @@ class TestModelPricingFastAPIRoutes(unittest.TestCase):
                             input_per_1m=1.0,
                             output_per_1m=1.0,
                         ),
-                        req,
+                        request,
                     )
-                self.assertEqual(cat_err.exception.status_code, 422)
+                self.assertEqual(category_error.exception.status_code, 422)
 
                 # Upsert custom embedding model (output_per_1m defaults to 0.0)
-                updated = post_pricing_route(
+                updated_catalog = post_pricing_route(
                     UpsertModelPricingRequest(
                         model="org/custom-embed-v1",
                         provider="Internal",
@@ -536,27 +556,32 @@ class TestModelPricingFastAPIRoutes(unittest.TestCase):
                         input_per_1m=0.04,
                         aliases=["custom-embed-v1"],
                     ),
-                    req,
+                    request,
                 )
-                added = next(
-                    m for m in updated["models"] if m["model"] == "org/custom-embed-v1"
+                added_model = next(
+                    model_entry
+                    for model_entry in updated_catalog["models"]
+                    if model_entry["model"] == "org/custom-embed-v1"
                 )
-                self.assertEqual(added["source"], "custom")
-                self.assertEqual(added["output_per_1m"], 0.0)
+                self.assertEqual(added_model["source"], "custom")
+                self.assertEqual(added_model["output_per_1m"], 0.0)
 
                 # Deleting unmodified built-in returns 400; unknown model returns 404
-                with self.assertRaises(HTTPException) as builtin_err:
-                    delete_pricing_route(req, model="gpt-4o")
-                self.assertEqual(builtin_err.exception.status_code, 400)
+                with self.assertRaises(HTTPException) as builtin_error:
+                    delete_pricing_route(request, model="gpt-4o")
+                self.assertEqual(builtin_error.exception.status_code, 400)
 
-                with self.assertRaises(HTTPException) as missing_err:
-                    delete_pricing_route(req, model="nonexistent/model")
-                self.assertEqual(missing_err.exception.status_code, 404)
+                with self.assertRaises(HTTPException) as missing_error:
+                    delete_pricing_route(request, model="nonexistent/model")
+                self.assertEqual(missing_error.exception.status_code, 404)
 
                 # Deleting custom model removes it
-                after_del = delete_pricing_route(req, model="org/custom-embed-v1")
+                after_delete = delete_pricing_route(request, model="org/custom-embed-v1")
                 self.assertFalse(
-                    any(m["model"] == "org/custom-embed-v1" for m in after_del["models"])
+                    any(
+                        model_entry["model"] == "org/custom-embed-v1"
+                        for model_entry in after_delete["models"]
+                    )
                 )
 
     def test_mistral_embedding_resolves_to_mistral_embed_pricing(self):
@@ -581,22 +606,24 @@ class TestModelPricingFastAPIRoutes(unittest.TestCase):
 
     def test_litellm_registration_includes_cache_cost_fields(self):
         """Registered LiteLLM model specs include zero cache_creation/cache_read costs to avoid startup warning spam."""
-        import utils.token_tracker as tt_mod
+        import utils.token_tracker as token_tracker_module
         from utils.token_tracker import TokenCostTracker
 
         fake_litellm = types.SimpleNamespace(register_model=MagicMock(), model_cost={})
-        with patch.object(tt_mod, "HAS_LITELLM", True), patch.object(tt_mod, "litellm", fake_litellm):
+        with patch.object(token_tracker_module, "HAS_LITELLM", True), patch.object(
+            token_tracker_module, "litellm", fake_litellm
+        ):
             TokenCostTracker(chat_model="openai/gpt-oss-120b", embed_model="mistral", print_to_console=False)
             fake_litellm.register_model.assert_called_once()
             registered_map = fake_litellm.register_model.call_args[0][0]
-            spec = registered_map["openai/gpt-oss-120b"]
-            self.assertEqual(spec.get("cache_creation_input_token_cost"), 0.0)
-            self.assertEqual(spec.get("cache_read_input_token_cost"), 0.0)
+            model_spec = registered_map["openai/gpt-oss-120b"]
+            self.assertEqual(model_spec.get("cache_creation_input_token_cost"), 0.0)
+            self.assertEqual(model_spec.get("cache_read_input_token_cost"), 0.0)
 
     def test_mlflow_missing_enrichment_logs_at_debug_not_info(self):
         """404 RESOURCE_DOES_NOT_EXIST on optional enrichment URIs logs at DEBUG instead of INFO traceback spam."""
         import logging
-        import loaders.mlflow_asset_loader as mal_mod
+        import loaders.mlflow_asset_loader as mlflow_loader_module
         from loaders.mlflow_asset_loader import MlFlowAssetLoader
 
         loader = MlFlowAssetLoader(namespace="demo-ns", workspace="default")
@@ -604,19 +631,21 @@ class TestModelPricingFastAPIRoutes(unittest.TestCase):
         fake_mlflow.artifacts.download_artifacts.side_effect = RuntimeError(
             "404 Client Error: RESOURCE_DOES_NOT_EXIST: No such artifact: pricing/model_pricing_overrides.json"
         )
-        with patch.object(mal_mod, "_ensure_mlflow_imported"), patch.object(
-            mal_mod, "mlflow", fake_mlflow, create=True
+        with patch.object(mlflow_loader_module, "_ensure_mlflow_imported"), patch.object(
+            mlflow_loader_module, "mlflow", fake_mlflow, create=True
         ):
-            with self.assertLogs(level="DEBUG") as log_cm:
-                res = loader._download_and_merge_enrichments(
+            with self.assertLogs(level="DEBUG") as log_context:
+                merged_result = loader._download_and_merge_enrichments(
                     ["mlflow-artifacts:/118/run1/artifacts/pricing/model_pricing_overrides.json"]
                 )
-            self.assertIsNone(res)
-            info_404 = [
-                r for r in log_cm.records
-                if r.levelno >= logging.INFO and "_download_and_merge_enrichments" in r.getMessage()
+            self.assertIsNone(merged_result)
+            info_404_records = [
+                log_record
+                for log_record in log_context.records
+                if log_record.levelno >= logging.INFO
+                and "_download_and_merge_enrichments" in log_record.getMessage()
             ]
-            self.assertEqual(info_404, [])
+            self.assertEqual(info_404_records, [])
 
 
 if __name__ == "__main__":

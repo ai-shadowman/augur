@@ -492,28 +492,28 @@ function prettyDate(iso) {
 }
 function showTab(name) {
   const highlightTab = name === "analysis" ? "runs" : name;
-  document.querySelectorAll(".cu-nav-item").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === highlightTab);
+  document.querySelectorAll(".cu-nav-item").forEach((navButton) => {
+    navButton.classList.toggle("active", navButton.dataset.tab === highlightTab);
   });
-  ["repos", "runs", "analysis", "pricing"].forEach((tab) => {
-    const el = $("tab-" + tab);
-    if (el) el.classList.toggle("hidden", tab !== name);
+  ["repos", "runs", "analysis", "pricing"].forEach((tabName) => {
+    const tabElement = $("tab-" + tabName);
+    if (tabElement) tabElement.classList.toggle("hidden", tabName !== name);
   });
   if (name === "analysis") {
-    const el = $("tab-analysis");
-    el.classList.remove("cu-animate-in");
-    void el.offsetWidth;
-    el.classList.add("cu-animate-in");
+    const analysisTab = $("tab-analysis");
+    analysisTab.classList.remove("cu-animate-in");
+    void analysisTab.offsetWidth;
+    analysisTab.classList.add("cu-animate-in");
   }
   if (name === "pricing" && !state.modelPricingLoaded) {
     loadModelPricing();
   }
 }
 
-function formatUsdPer1M(val) {
-  const num = Number(val ?? 0);
-  if (!isFinite(num)) return "$0.00";
-  return "$" + num.toFixed(4).replace(/(\.\d{2})0+$/, "$1").replace(/(\.\d*[1-9])0+$/, "$1");
+function formatUsdPer1M(amount) {
+  const numericAmount = Number(amount ?? 0);
+  if (!isFinite(numericAmount)) return "$0.00";
+  return "$" + numericAmount.toFixed(4).replace(/(\.\d{2})0+$/, "$1").replace(/(\.\d*[1-9])0+$/, "$1");
 }
 
 function pricingSourceChip(entry) {
@@ -524,40 +524,40 @@ function pricingSourceChip(entry) {
 }
 
 function renderModelPricing() {
-  const listEl = $("pricing-list");
-  if (!listEl) return;
-  const query = ($("pricing-search")?.value || "").trim().toLowerCase();
-  const catFilter = ($("pricing-category")?.value || "all").trim().toLowerCase();
+  const pricingTableBody = $("pricing-list");
+  if (!pricingTableBody) return;
+  const searchQuery = ($("pricing-search")?.value || "").trim().toLowerCase();
+  const categoryFilter = ($("pricing-category")?.value || "all").trim().toLowerCase();
 
   if (state.modelPricingDefaults && $("pricing-defaults-note")) {
-    const cDef = state.modelPricingDefaults.chat || { input_per_1m: 2.0, output_per_1m: 8.0 };
-    const eDef = state.modelPricingDefaults.embedding || { input_per_1m: 0.2, output_per_1m: 0.0 };
+    const chatDefaults = state.modelPricingDefaults.chat || { input_per_1m: 2.0, output_per_1m: 8.0 };
+    const embeddingDefaults = state.modelPricingDefaults.embedding || { input_per_1m: 0.2, output_per_1m: 0.0 };
     $("pricing-defaults-note").textContent =
-      `Unmatched model fallback — Chat: ${formatUsdPer1M(cDef.input_per_1m)} input / ${formatUsdPer1M(cDef.output_per_1m)} output per 1M · ` +
-      `Embedding: ${formatUsdPer1M(eDef.input_per_1m)} input per 1M (${state.modelPricing.length} models in catalog)`;
+      `Unmatched model fallback — Chat: ${formatUsdPer1M(chatDefaults.input_per_1m)} input / ${formatUsdPer1M(chatDefaults.output_per_1m)} output per 1M · ` +
+      `Embedding: ${formatUsdPer1M(embeddingDefaults.input_per_1m)} input per 1M (${state.modelPricing.length} models in catalog)`;
   }
 
-  const filtered = (state.modelPricing || []).filter((item) => {
-    if (catFilter !== "all" && item.category !== catFilter) return false;
-    if (!query) return true;
-    const aliases = (item.aliases || []).join(" ").toLowerCase();
+  const filteredModels = (state.modelPricing || []).filter((item) => {
+    if (categoryFilter !== "all" && item.category !== categoryFilter) return false;
+    if (!searchQuery) return true;
+    const aliasesText = (item.aliases || []).join(" ").toLowerCase();
     return (
-      String(item.model || "").toLowerCase().includes(query)
-      || String(item.provider || "").toLowerCase().includes(query)
-      || aliases.includes(query)
+      String(item.model || "").toLowerCase().includes(searchQuery)
+      || String(item.provider || "").toLowerCase().includes(searchQuery)
+      || aliasesText.includes(searchQuery)
     );
   });
 
-  if (!filtered.length) {
-    listEl.innerHTML = `<tr><td colspan="6" class="cu-muted" style="padding:0.75rem 0.9rem">No matching models found.</td></tr>`;
+  if (!filteredModels.length) {
+    pricingTableBody.innerHTML = `<tr><td colspan="6" class="cu-muted" style="padding:0.75rem 0.9rem">No matching models found.</td></tr>`;
     return;
   }
 
-  listEl.innerHTML = filtered.map((item) => {
-    const aliasText = item.aliases && item.aliases.length
+  pricingTableBody.innerHTML = filteredModels.map((item) => {
+    const aliasSummary = item.aliases && item.aliases.length
       ? ` · aliases: ${item.aliases.slice(0, 3).join(", ")}${item.aliases.length > 3 ? ` (+${item.aliases.length - 3})` : ""}`
       : "";
-    const resetOrDeleteBtn = item.source === "override"
+    const actionButtonHtml = item.source === "override"
       ? `<button type="button" class="cu-pricing-reset" data-model="${esc(item.model)}" title="Reset to built-in default (${formatUsdPer1M(item.builtin_input_per_1m)} / ${formatUsdPer1M(item.builtin_output_per_1m)})">Reset</button>`
       : item.source === "custom"
         ? `<button type="button" class="cu-pricing-delete" data-model="${esc(item.model)}" title="Delete custom model">Delete</button>`
@@ -565,7 +565,7 @@ function renderModelPricing() {
     return `<tr>
       <td>
         <span class="cu-index-title">${esc(item.model)}</span>
-        <div class="cu-index-owner">${esc(item.provider || "Custom")}${esc(aliasText)}</div>
+        <div class="cu-index-owner">${esc(item.provider || "Custom")}${esc(aliasSummary)}</div>
       </td>
       <td><span class="cu-chip">${esc(item.category === "embedding" ? "Embedding" : "Chat")}</span></td>
       <td><strong>${esc(formatUsdPer1M(item.input_per_1m))}</strong></td>
@@ -574,7 +574,7 @@ function renderModelPricing() {
       <td>
         <div class="cu-run-list-actions">
           <button type="button" class="cu-pricing-edit" data-model="${esc(item.model)}">Edit</button>
-          ${resetOrDeleteBtn}
+          ${actionButtonHtml}
         </div>
       </td>
     </tr>`;
@@ -583,13 +583,13 @@ function renderModelPricing() {
 
 async function loadModelPricing() {
   try {
-    const data = await api("/api/v2/model-pricing");
-    state.modelPricing = Array.isArray(data.models) ? data.models : [];
-    state.modelPricingDefaults = data.defaults || null;
+    const catalogResponse = await api("/api/v2/model-pricing");
+    state.modelPricing = Array.isArray(catalogResponse.models) ? catalogResponse.models : [];
+    state.modelPricingDefaults = catalogResponse.defaults || null;
     state.modelPricingLoaded = true;
     renderModelPricing();
-  } catch (e) {
-    banner(String(e.message || e), true);
+  } catch (error) {
+    banner(String(error.message || error), true);
   }
 }
 
@@ -629,8 +629,8 @@ function closePricingModal() {
 }
 
 async function saveModelPricing() {
-  const btn = $("pricing-save");
-  if (btn.disabled) return;
+  const saveButton = $("pricing-save");
+  if (saveButton.disabled) return;
   const model = (state.editingPricingModel || $("pricing-model-id").value || "").trim();
   const provider = ($("pricing-provider").value || "").trim() || "Custom";
   const category = ($("pricing-type").value || "chat").trim().toLowerCase();
@@ -638,7 +638,7 @@ async function saveModelPricing() {
   const rawOutput = ($("pricing-output").value || "").trim();
   const aliases = ($("pricing-aliases").value || "")
     .split(",")
-    .map((s) => s.trim())
+    .map((alias) => alias.trim())
     .filter(Boolean);
 
   if (!model) {
@@ -646,56 +646,56 @@ async function saveModelPricing() {
     $("pricing-error").classList.remove("hidden");
     return;
   }
-  const inputVal = rawInput === "" ? NaN : Number(rawInput);
-  if (!isFinite(inputVal) || inputVal < 0) {
+  const inputPer1M = rawInput === "" ? NaN : Number(rawInput);
+  if (!isFinite(inputPer1M) || inputPer1M < 0) {
     $("pricing-error").textContent = "Input cost per 1M tokens must be a number >= 0.";
     $("pricing-error").classList.remove("hidden");
     return;
   }
-  const outputVal = rawOutput === "" && category === "embedding" ? 0 : (rawOutput === "" ? NaN : Number(rawOutput));
-  if (!isFinite(outputVal) || outputVal < 0) {
+  const outputPer1M = rawOutput === "" && category === "embedding" ? 0 : (rawOutput === "" ? NaN : Number(rawOutput));
+  if (!isFinite(outputPer1M) || outputPer1M < 0) {
     $("pricing-error").textContent = "Output cost per 1M tokens must be a number >= 0.";
     $("pricing-error").classList.remove("hidden");
     return;
   }
 
   $("pricing-error").classList.add("hidden");
-  btn.disabled = true;
+  saveButton.disabled = true;
   try {
-    const updated = await api("/api/v2/model-pricing", {
+    const updatedCatalog = await api("/api/v2/model-pricing", {
       method: "POST",
       body: JSON.stringify({
         model,
         provider,
         category,
-        input_per_1m: inputVal,
-        output_per_1m: outputVal,
+        input_per_1m: inputPer1M,
+        output_per_1m: outputPer1M,
         aliases,
       }),
     });
-    state.modelPricing = Array.isArray(updated.models) ? updated.models : [];
-    state.modelPricingDefaults = updated.defaults || state.modelPricingDefaults;
+    state.modelPricing = Array.isArray(updatedCatalog.models) ? updatedCatalog.models : [];
+    state.modelPricingDefaults = updatedCatalog.defaults || state.modelPricingDefaults;
     state.modelPricingLoaded = true;
     closePricingModal();
     renderModelPricing();
-  } catch (e) {
-    $("pricing-error").textContent = String(e.message || e);
+  } catch (error) {
+    $("pricing-error").textContent = String(error.message || error);
     $("pricing-error").classList.remove("hidden");
   } finally {
-    btn.disabled = false;
+    saveButton.disabled = false;
   }
 }
 
 async function removeOrResetModelPricing(modelId) {
   if (!modelId) return;
   try {
-    const qs = new URLSearchParams({ model: modelId });
-    const updated = await api(`/api/v2/model-pricing?${qs.toString()}`, { method: "DELETE" });
-    state.modelPricing = Array.isArray(updated.models) ? updated.models : [];
-    state.modelPricingDefaults = updated.defaults || state.modelPricingDefaults;
+    const queryParams = new URLSearchParams({ model: modelId });
+    const updatedCatalog = await api(`/api/v2/model-pricing?${queryParams.toString()}`, { method: "DELETE" });
+    state.modelPricing = Array.isArray(updatedCatalog.models) ? updatedCatalog.models : [];
+    state.modelPricingDefaults = updatedCatalog.defaults || state.modelPricingDefaults;
     renderModelPricing();
-  } catch (e) {
-    banner(String(e.message || e), true);
+  } catch (error) {
+    banner(String(error.message || error), true);
   }
 }
 
@@ -1988,17 +1988,17 @@ $("delete-run-confirm").addEventListener("click", async () => {
   ($("run-list").querySelector(".cu-run-select") || $("runs-heading"))?.focus();
   await pending;
 });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("add-repo-modal").classList.contains("hidden")) closeAddRepo();
-  if (e.key === "Escape" && !$("delete-repo-modal").classList.contains("hidden")) closeDeleteRepoModal();
-  if (e.key === "Escape" && !$("delete-run-modal").classList.contains("hidden")) closeDeleteRunModal();
-  if (e.key === "Escape" && !$("pricing-modal").classList.contains("hidden")) closePricingModal();
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("add-repo-modal").classList.contains("hidden")) closeAddRepo();
+  if (event.key === "Escape" && !$("delete-repo-modal").classList.contains("hidden")) closeDeleteRepoModal();
+  if (event.key === "Escape" && !$("delete-run-modal").classList.contains("hidden")) closeDeleteRunModal();
+  if (event.key === "Escape" && !$("pricing-modal").classList.contains("hidden")) closePricingModal();
 });
 $("open-add-pricing").onclick = () => openPricingModal(null);
 $("pricing-close").onclick = closePricingModal;
 $("pricing-cancel").onclick = closePricingModal;
 $("pricing-save").onclick = saveModelPricing;
-$("pricing-modal").addEventListener("click", (e) => { if (e.target === $("pricing-modal")) closePricingModal(); });
+$("pricing-modal").addEventListener("click", (event) => { if (event.target === $("pricing-modal")) closePricingModal(); });
 $("pricing-search").addEventListener("input", renderModelPricing);
 $("pricing-category").addEventListener("change", renderModelPricing);
 $("pricing-type").addEventListener("change", () => {
@@ -2006,14 +2006,14 @@ $("pricing-type").addEventListener("change", () => {
     $("pricing-output").value = "0";
   }
 });
-$("pricing-list").addEventListener("click", (e) => {
-  const btn = e.target?.closest?.("button[data-model]");
-  if (!btn) return;
-  const modelId = btn.dataset.model;
-  if (btn.classList.contains("cu-pricing-edit")) {
-    const entry = state.modelPricing.find((m) => m.model === modelId);
+$("pricing-list").addEventListener("click", (event) => {
+  const actionButton = event.target?.closest?.("button[data-model]");
+  if (!actionButton) return;
+  const modelId = actionButton.dataset.model;
+  if (actionButton.classList.contains("cu-pricing-edit")) {
+    const entry = state.modelPricing.find((modelEntry) => modelEntry.model === modelId);
     if (entry) openPricingModal(entry);
-  } else if (btn.classList.contains("cu-pricing-reset") || btn.classList.contains("cu-pricing-delete")) {
+  } else if (actionButton.classList.contains("cu-pricing-reset") || actionButton.classList.contains("cu-pricing-delete")) {
     removeOrResetModelPricing(modelId);
   }
 });

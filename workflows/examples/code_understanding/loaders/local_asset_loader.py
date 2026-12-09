@@ -159,37 +159,37 @@ class LocalAssetLoader(AssetLoader):
 
     def load_model_pricing_overrides(self) -> dict:
         """Loads persisted user model pricing overrides from local disk if present."""
-        path = self._local_pricing_overrides_path()
-        if not os.path.isfile(path):
+        overrides_path = self._local_pricing_overrides_path()
+        if not os.path.isfile(overrides_path):
             return {}
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else {}
-        except Exception as e:
-            logging.warning(f"Failed to read local model pricing overrides at {path}: {e}")
+            with open(overrides_path, "r", encoding="utf-8") as overrides_file:
+                overrides_data = json.load(overrides_file)
+            return overrides_data if isinstance(overrides_data, dict) else {}
+        except Exception as error:
+            logging.warning(f"Failed to read local model pricing overrides at {overrides_path}: {error}")
             return {}
 
     def _write_local_pricing_overrides(self, payload: dict) -> dict:
-        path = self._local_pricing_overrides_path()
-        parent = os.path.dirname(path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
+        overrides_path = self._local_pricing_overrides_path()
+        parent_dir = os.path.dirname(overrides_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        with open(overrides_path, "w", encoding="utf-8") as overrides_file:
+            json.dump(payload, overrides_file, indent=2)
         return payload
 
     def save_model_pricing_override(self, model_id: str, entry: dict) -> dict:
         from utils.model_pricing import mutate_overrides_payload
 
-        updated = mutate_overrides_payload(self.load_model_pricing_overrides(), model_id, entry)
-        return self._write_local_pricing_overrides(updated)
+        updated_overrides = mutate_overrides_payload(self.load_model_pricing_overrides(), model_id, entry)
+        return self._write_local_pricing_overrides(updated_overrides)
 
     def delete_model_pricing_override(self, model_id: str) -> dict:
         from utils.model_pricing import mutate_overrides_payload
 
-        updated = mutate_overrides_payload(self.load_model_pricing_overrides(), model_id, None)
-        return self._write_local_pricing_overrides(updated)
+        updated_overrides = mutate_overrides_payload(self.load_model_pricing_overrides(), model_id, None)
+        return self._write_local_pricing_overrides(updated_overrides)
 
     def num_prompts(self, prompt_prefix: str) -> int:
         """Returns the number of .txt files directly under the prefixed prompts directory."""

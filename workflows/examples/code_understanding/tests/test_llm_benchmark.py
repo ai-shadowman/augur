@@ -600,30 +600,30 @@ class TestPipelineIntegrationWithGuideLLM(unittest.TestCase):
                  },
                  clear=False,
              ):
-            res = run_guidellm_benchmark(
+            benchmark_result = run_guidellm_benchmark(
                 concurrency_levels=[1, 2],
                 prompt_tokens=512,
                 output_tokens=256,
                 apply_env=False,
             )
 
-        self.assertEqual(res["total_requests"], 49)
-        self.assertEqual(res["prompt_tokens_per_request"], 512)
-        self.assertEqual(res["output_tokens_per_request"], 256)
-        self.assertEqual(res["total_prompt_tokens"], 49 * 512)
-        self.assertEqual(res["total_output_tokens"], 49 * 256)
+        self.assertEqual(benchmark_result["total_requests"], 49)
+        self.assertEqual(benchmark_result["prompt_tokens_per_request"], 512)
+        self.assertEqual(benchmark_result["output_tokens_per_request"], 256)
+        self.assertEqual(benchmark_result["total_prompt_tokens"], 49 * 512)
+        self.assertEqual(benchmark_result["total_output_tokens"], 49 * 256)
 
     def test_base_data_generation_pipeline_records_benchmark_tokens(self):
         from pipelines.base import data_generation
         from utils.token_tracker import TokenCostTracker
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            source_dir = os.path.join(tmpdir, "src")
-            target_dir = os.path.join(tmpdir, "target")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source_dir = os.path.join(temp_dir, "src")
+            target_dir = os.path.join(temp_dir, "target")
             os.makedirs(source_dir, exist_ok=True)
             os.makedirs(target_dir, exist_ok=True)
 
-            mock_bench_result = {
+            mock_benchmark_result = {
                 "best_concurrency": 4,
                 "api_base": "https://vllm.example.com/v1",
                 "model": "openai/gpt-oss-120b",
@@ -645,7 +645,7 @@ class TestPipelineIntegrationWithGuideLLM(unittest.TestCase):
                 "duration_seconds": 5.0,
             }
 
-            with patch("utils.llm_benchmark.run_guidellm_benchmark", return_value=mock_bench_result), \
+            with patch("utils.llm_benchmark.run_guidellm_benchmark", return_value=mock_benchmark_result), \
                  patch("pipelines.base.data_generation.prepare_environment"), \
                  patch("pipelines.base.data_generation.detect_languages", return_value=[]), \
                  patch("pipelines.base.data_generation.load_external_data", return_value={}):
@@ -656,12 +656,12 @@ class TestPipelineIntegrationWithGuideLLM(unittest.TestCase):
                     target_path=target_dir,
                 )
 
-            tok_tracker = TokenCostTracker.get_instance()
-            self.assertIn("GuideLLM Benchmark (openai/gpt-oss-120b)", tok_tracker.records)
-            rec = tok_tracker.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]
-            self.assertEqual(rec["calls"], 10)
-            self.assertEqual(rec["prompt_tokens"], 5120)
-            self.assertEqual(rec["output_tokens"], 2560)
+            token_tracker = TokenCostTracker.get_instance()
+            self.assertIn("GuideLLM Benchmark (openai/gpt-oss-120b)", token_tracker.records)
+            benchmark_record = token_tracker.records["GuideLLM Benchmark (openai/gpt-oss-120b)"]
+            self.assertEqual(benchmark_record["calls"], 10)
+            self.assertEqual(benchmark_record["prompt_tokens"], 5120)
+            self.assertEqual(benchmark_record["output_tokens"], 2560)
 
 
 
