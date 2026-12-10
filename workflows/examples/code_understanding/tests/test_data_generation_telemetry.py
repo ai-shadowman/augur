@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -388,7 +389,7 @@ class TestFallbackExtraction(unittest.TestCase):
         with patch.object(DefaultAssetLoader, "num_prompts", side_effect=lambda path: 8 if "enhanced" not in path else 0), \
              patch.object(DefaultAssetLoader, "download_prompt", side_effect=lambda path, **kwargs: (f"Analyze {path}", {"title": "Service Summary"})):
 
-            report = asyncio.run(analyzer.generate_migration_report())
+            report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
             # Verify Data Generation appears in both tables
             self.assertIn("Data Generation", report)
@@ -444,7 +445,7 @@ class TestFallbackExtraction(unittest.TestCase):
         with patch.object(DefaultAssetLoader, "num_prompts", side_effect=lambda path: 1 if "enhanced" not in path else 0), \
              patch.object(DefaultAssetLoader, "download_prompt", return_value=("What is this service?", {"title": "Service Summary"})):
 
-            report = asyncio.run(analyzer.generate_migration_report())
+            report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
             self.assertIn("### Project Codebase & Scope Summary", report)
             self.assertIn("Python", report)
@@ -518,7 +519,7 @@ class TestIndexingTelemetryExclusion(unittest.TestCase):
         self.codebase.mkdir()
         (self.graphrag / "input").mkdir(parents=True)
 
-    def run_indexing(self, inspect_input):
+    def run_indexing(self, inspect_input, **kwargs):
         from pipelines.base.indexing import generate_graphrag_index
 
         with patch("utils.graphrag_utils.DependencyAnalyzer.prepare_settings"), \
@@ -528,11 +529,14 @@ class TestIndexingTelemetryExclusion(unittest.TestCase):
              patch("utils.token_tracker.TokenCostTracker.get_instance", return_value=None), \
              patch("utils.code_metrics_tracker.CodeMetricsTracker.get_instance", return_value=None), \
              patch("loaders.default_asset_loader.DefaultAssetLoader.RESULTS_PATH_PREFIX_REPO_DATASETS", "results/repo-datasets", create=True), \
-             patch("loaders.default_asset_loader.DefaultAssetLoader.log_results"), \
-             patch("pipelines.graphrag.run_graphrag", side_effect=inspect_input):
+             patch("loaders.default_asset_loader.DefaultAssetLoader.log_results") as log_results, \
+             patch("pipelines.graphrag.run_graphrag", side_effect=inspect_input), \
+             patch.dict(os.environ, {"GIT_REPO": ""}):
             generate_graphrag_index.__wrapped__(
                 str(self.codebase), str(self.graphrag), multi_repo=True,
+                git_repos=[{"git_repo": "https://github.com/test/repo"}], **kwargs,
             )
+        return log_results
 
     def test_root_and_nested_telemetry_are_absent_when_indexing_starts(self):
         names = (
@@ -559,6 +563,61 @@ class TestIndexingTelemetryExclusion(unittest.TestCase):
         self.run_indexing(inspect_input)
         self.assertEqual(observed, ["Main.txt", "repo-a/Main_metadata.txt"])
         self.assertTrue((self.codebase / "repo-a" / "tokens.txt").exists())
+
+    def test_repo_catalog_is_removed_from_index_input(self):
+        # Review Focus 4: a catalog left in <parent_target> by an earlier run is not indexed.
+        (self.codebase / "repo_catalog.json").write_text("{}", encoding="utf-8")
+        (self.codebase / "Main_metadata.txt").write_text("source metadata", encoding="utf-8")
+        # Generated docs for a source file whose stem is repo_catalog must still be indexed.
+        (self.codebase / "utils").mkdir()
+        (self.codebase / "utils" / "repo_catalog.txt").write_text("source doc", encoding="utf-8")
+        (self.codebase / "utils" / "repo_catalog_metadata.txt").write_text("source metadata", encoding="utf-8")
+        observed = []
+
+        def inspect_input(root):
+            observed.extend(sorted(
+                str(path.relative_to(Path(root) / "input"))
+                for path in (Path(root) / "input").rglob("*") if path.is_file()
+            ))
+
+        self.run_indexing(inspect_input)
+        self.assertEqual(observed, [
+            "Main_metadata.txt", "utils/repo_catalog.txt", "utils/repo_catalog_metadata.txt",
+        ])
+
+    def test_indexing_tags_carry_scan_mode_when_given(self):
+        (self.codebase / "Main.txt").write_text("application source", encoding="utf-8")
+        log_results = self.run_indexing(lambda root: None, scan_mode="single-repo-with-context")
+        self.assertEqual(log_results.call_count, 2)
+        for call in log_results.call_args_list:
+            self.assertEqual(call.kwargs["tags"]["scan_mode"], "single-repo-with-context")
+
+    def test_indexing_tags_have_no_scan_mode_key_by_default(self):
+        (self.codebase / "Main.txt").write_text("application source", encoding="utf-8")
+        log_results = self.run_indexing(lambda root: None)
+        # Exactly today's tags: no scan_mode key on either call.
+        self.assertEqual([call.kwargs["tags"] for call in log_results.call_args_list], [
+            {"git_slug": "multi-repo", "category": "indexing", "multi_repo": "True"},
+            {"git_slug": None, "category": "indexing", "multi_repo": True},
+        ])
+
+    def flag_during_indexing(self, **kwargs):
+        from provenance.pipeline import PER_REPOSITORY_ENV
+
+        (self.codebase / "Main.txt").write_text("application source", encoding="utf-8")
+        seen = []
+        with patch.dict(os.environ, {}):
+            os.environ.pop(PER_REPOSITORY_ENV, None)
+            self.run_indexing(lambda root: seen.append(os.environ.get(PER_REPOSITORY_ENV)), **kwargs)
+            after = os.environ.get(PER_REPOSITORY_ENV)
+        return seen, after
+
+    def test_context_mode_grounds_each_repository_only_while_graphrag_runs(self):
+        self.assertEqual(self.flag_during_indexing(scan_mode="single-repo-with-context"), (["1"], None))
+
+    def test_other_runs_never_set_the_per_repository_flag(self):
+        self.assertEqual(self.flag_during_indexing(), ([None], None))
+        self.assertEqual(self.flag_during_indexing(scan_mode="something-else"), ([None], None))
 
     def test_stale_nested_telemetry_is_removed_from_reused_input(self):
         stale = self.graphrag / "input" / "old-repo" / "tokens_metadata.txt"
@@ -628,6 +687,172 @@ class TestIndexingTelemetryExclusion(unittest.TestCase):
                 for folder in (root, root / "output"):
                     for filename in ("tokens.json", "durations.json", "project_metrics.json"):
                         self.assertTrue((folder / filename).is_file())
+
+
+class TestFocalCodeMetricsIsolation(unittest.TestCase):
+    def setUp(self):
+        from loaders.asset_loader import AssetLoader
+        from pipelines.base.analysis import AnalysisPipeline
+        from pipelines.base.data_generation import generate_git_slug
+        from pipelines.base.indexing import IndexingPipeline
+        from utils.code_metrics_tracker import CodeMetricsTracker
+        from utils.repo_catalog import SCAN_MODE
+
+        self.metrics = CodeMetricsTracker
+        CodeMetricsTracker.reset_instance()
+        self.addCleanup(CodeMetricsTracker.reset_instance)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / "target"
+        self.source = self.root / "source"
+        self.graph = self.root / "graph"
+        self.focal_repo = "https://github.com/example/focal"
+        self.focal_slug = generate_git_slug(self.focal_repo, "main")
+        self.repos = [
+            {"git_repo": "https://github.com/example/sibling", "git_branch": "main"},
+            {"git_repo": self.focal_repo, "git_branch": "main"},
+        ]
+        # Measure real files, then persist the per-repository data-generation artifacts.
+        for repo, language, count, extension in (
+            (self.repos[0], "java", 4, ".java"),
+            (self.repos[1], "python", 1, ".py"),
+        ):
+            slug = generate_git_slug(repo["git_repo"], "main")
+            source, target = self.source / slug, self.target / slug
+            source.mkdir(parents=True)
+            target.mkdir(parents=True)
+            for i in range(count):
+                text = "public class Main {}\n" if language == "java" else "print('focal')\n"
+                (source / f"file{i}{extension}").write_text(text, encoding="utf-8")
+                (target / f"file{i}.txt").write_text(text, encoding="utf-8")
+            tracker = CodeMetricsTracker(git_slug=slug, git_repo=repo["git_repo"])
+            tracker.measure_repository(str(source), languages=[language])
+            tracker.save_to_file(str(target / "project_metrics.json"))
+            tracker.save_to_file(str(source / "project_metrics.json"))
+
+        self.enterContext(patch.dict(os.environ, {
+            "GIT_REPO": self.focal_repo, "GIT_BRANCH": "main",
+            "GIT_REPO_LIST_CONTENTS": json.dumps(self.repos),
+            "PARENT_TARGET_PATH": str(self.target), "PARENT_SOURCE_PATH": str(self.source),
+            "KFP_DATA_INDEXING_OUTPUT_PATH": str(self.graph),
+        }))
+        loader = self.enterContext(patch("loaders.default_asset_loader.DefaultAssetLoader"))
+        loader.RESULTS_PATH_PREFIX_PIPELINES = AssetLoader.RESULTS_PATH_PREFIX_PIPELINES
+        loader.RESULTS_PATH_PREFIX_REPO_DATASETS = AssetLoader.RESULTS_PATH_PREFIX_REPO_DATASETS
+        loader.get_log_results_artifact_path.side_effect = AssetLoader.get_log_results_artifact_path
+        loader.return_value.num_prompts.return_value = 0
+        self.reports = {}
+        self.logged_results = {}
+
+        def save_report(path, **kwargs):
+            self.logged_results[path] = kwargs
+            if path.endswith(".md"):
+                self.reports[path] = kwargs["content"]
+
+        loader.return_value.log_results.side_effect = save_report
+        tokens = MagicMock(records={"Indexing": {}, "Data Generation": {}})
+        tokens.git_slug = tokens.git_repo = None
+        tokens.format_markdown_section.return_value = ""
+        self.enterContext(patch.object(TokenCostTracker, "get_instance", return_value=tokens))
+        self.enterContext(patch.object(DurationTracker, "get_instance", return_value=None))
+        for method in ("download_from_mlflow", "upload_to_mlflow", "log_to_mlflow"):
+            self.enterContext(patch.object(CodeMetricsTracker, method))
+        for name in (
+            "utils.graphrag_utils.DependencyAnalyzer.prepare_settings",
+            "utils.graphrag_utils.DependencyAnalyzer._setup_search",
+            "utils.graphrag_utils.DependencyAnalyzer._setup_prompts",
+            "utils.prompt_utils.prepare_indexing_config",
+            "pipelines.base.indexing.evaluate_graphrag_index",
+            "telemetry.default_custom_telemetry.DefaultCustomTelemetry.track",
+        ):
+            self.enterContext(patch(name))
+        self.visualization = self.enterContext(patch("utils.visualization_utils.log_interactive_dependency_graph"))
+        self.enterContext(patch(
+            "utils.graphrag_utils.DependencyAnalyzer._extract_indexed_git_urls", return_value=frozenset(),
+        ))
+        self.indexed_metrics = {}
+
+        def index(path):
+            self.indexed_metrics[path] = CodeMetricsTracker.get_instance().to_dict()
+
+        self.enterContext(patch("pipelines.graphrag.run_graphrag", side_effect=index))
+
+        # Run the local orchestrator bodies without KFP compiling their decorators.
+        path = Path(BASE_DIR) / "pipelines" / "orchestrator.py"
+        functions = [node for node in ast.parse(path.read_text()).body
+                     if isinstance(node, ast.FunctionDef) and node.name in (
+                         "single_repo_pipeline", "single_repo_with_context_pipeline",
+                     )]
+        for node in functions:
+            node.decorator_list = []
+        self.pipeline = {
+            "os": os, "json": json, "uses_kfp": lambda: False, "SCAN_MODE": SCAN_MODE,
+            "DataGenerationPipeline": MagicMock(),
+            "IndexingPipeline": IndexingPipeline, "AnalysisPipeline": AnalysisPipeline,
+        }
+        exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), self.pipeline)
+
+        def index_overview(pipeline, parent_target_path, project_slug="", git_repos=None, scan_mode="", **_):
+            pipeline.run(str(self.target), str(self.graph),
+                         git_repo=self.focal_repo, git_branch="main", multi_repo=True,
+                         project_slug=project_slug, scan_mode=scan_mode, git_repos=git_repos)
+            return str(self.graph)
+
+        def analyze_overview(pipeline, project_slug="", git_repos=None):
+            return pipeline.run(str(self.graph), git_repo=self.focal_repo, multi_repo=True,
+                                project_slug=project_slug, git_repos=git_repos)
+
+        self.enterContext(patch.object(IndexingPipeline, "run_multi_repo", index_overview))
+        self.enterContext(patch.object(AnalysisPipeline, "run_multi_repo", analyze_overview))
+
+    def assert_focal_metrics(self):
+        indexed = self.indexed_metrics[str(self.graph / self.focal_slug)]
+        self.assertEqual(indexed["total_repo_files"], 1)
+        self.assertEqual(set(indexed["languages"]), {"python"})
+        self.assertEqual(indexed["git_slug"], self.focal_slug)
+        tracker = self.metrics.get_instance()
+        self.assertEqual(tracker.total_repo_files, 1)
+        self.assertEqual(set(tracker.languages), {"python"})
+        self.assertEqual(tracker.git_slug, self.focal_slug)
+        self.assertEqual(tracker.git_repo, self.focal_repo)
+        report = self.reports[f"migration_report_{self.focal_slug}.md"]
+        self.assertIn("**1** file analyzed across **1** language (Python)", report)
+        self.assertNotIn("Java", report)
+
+    def test_local_focal_report_reads_every_repository_from_the_combined_index(self):
+        self.pipeline["single_repo_with_context_pipeline"](
+            git_repo=self.focal_repo, git_branch="main",
+            parent_source_path=str(self.source), parent_target_path=str(self.target),
+            project_slug="portfolio", project_workspace="team-a",
+        )
+
+        self.assertEqual(os.environ["PROJECT_WORKSPACE"], "team-a")
+        overview = self.indexed_metrics[str(self.graph)]
+        self.assertEqual(overview["total_repo_files"], 5)
+        self.assertEqual(set(overview["languages"]), {"python", "java"})
+        self.assertIn("**5** files analyzed across **2** languages", self.reports["migration_report_portfolio.md"])
+        self.assertEqual(set(self.reports), {"migration_report_portfolio.md", f"migration_report_{self.focal_slug}.md"})
+        report = self.logged_results["migration_report_portfolio.md"]
+        self.assertEqual(report["artifact_path"], "results/pipelines/multi-repo/portfolio")
+        self.assertEqual(report["tags"]["git_slug"], "portfolio")
+        index = self.logged_results[str(self.graph / "output")]
+        self.assertEqual(index["artifact_path"], "results/datasets/repos/multi-repo/portfolio")
+        self.assertEqual(index["tags"]["git_slug"], "portfolio")
+        self.assertEqual(self.visualization.call_args_list[0].args[0].git_slug, "portfolio")
+        # No focal-only index: the focal report reads the combined one, so its scope covers every repository.
+        self.assertEqual(list(self.indexed_metrics), [str(self.graph)])
+        self.assertEqual(self.visualization.call_args_list[1].args[0].git_slug, self.focal_slug)
+        focal = self.reports[f"migration_report_{self.focal_slug}.md"]
+        self.assertIn("**5** files analyzed across **2** languages", focal)
+        self.assertEqual(self.logged_results[f"migration_report_{self.focal_slug}.md"]["tags"]["scan_mode"],
+                         "single-repo-with-context")
+
+    def test_plain_single_repo_report_excludes_sibling_artifacts(self):
+        self.pipeline["single_repo_pipeline"](
+            git_repo=self.focal_repo, git_branch="main",
+            parent_source_path=str(self.source), parent_target_path=str(self.target),
+        )
+
+        self.assert_focal_metrics()
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
   content: |
     You are a Senior Software Engineer with expertise in many programming languages, including {{language}}.
     Review the provided file and use it to generate a structured JSON object with the following schema:
+    Repository identity is supplied by the arguments, not inferred from the code. Copy git_repo and git_slug exactly from the fields below. Never substitute a URL based on an application name, package namespace, directory, comment, or example. This file belongs only to the supplied repository; do not invent additional repositories.
 
     1. **file_path**: {{file_path}}
     2. **git_repo**: {{git_repo}}

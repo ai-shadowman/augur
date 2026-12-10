@@ -6,12 +6,13 @@
 #   ./run_pipelines.sh --single-repo              # trigger single-repo pipeline run
 #   ./run_pipelines.sh                            # trigger multi-repo pipeline run (default)
 #   ./run_pipelines.sh --multi-repo               # trigger multi-repo pipeline run
+#   ./run_pipelines.sh --single-repo-with-context  # overview scan followed by a deep scan of GIT_REPO
 #   ./run_pipelines.sh --single-repo --analysis-only  # re-run analysis only (skips data-gen/indexing)
 #   ./run_pipelines.sh --multi-repo  --analysis-only  # re-run analysis only (multi-repo)
 #
 # Environment variables:
 #   KFP_NAMESPACE         Kubernetes namespace (KFP_HOST is derived from this)
-#   GIT_REPO              Git repository URL to analyse (required for --single-repo)
+#   GIT_REPO              Git repository URL to analyse (required for --single-repo and --single-repo-with-context)
 #   GIT_BRANCH            Git branch to clone (default: main)
 #   PIPELINE_RUN_ID       KFP run ID of a previous full pipeline run (required for --analysis-only)
 #   PROJECT_SLUG          Optional project slug for multi-repo runs
@@ -32,6 +33,7 @@ Usage: $(basename "$0") [OPTION]...
 Options:
   --single-repo                  Trigger single-repo pipeline run (GIT_REPO required)
   --multi-repo                   Trigger multi-repo pipeline run (default)
+  --single-repo-with-context     Overview scan followed by a deep scan of GIT_REPO (must be in the repo list)
   --analysis-only                Re-run analysis stage only; skips data-gen and indexing
                                  (PIPELINE_RUN_ID required)
   --project-slug <slug>          Optional project slug for multi-repo runs
@@ -40,7 +42,7 @@ Options:
 
 Environment variables:
   KFP_NAMESPACE       Kubernetes namespace, used to derive KFP_HOST (required)
-  GIT_REPO            Git repository URL to analyse (required for --single-repo)
+  GIT_REPO            Git repository URL to analyse (required for --single-repo and --single-repo-with-context)
   GIT_BRANCH          Git branch to clone (default: main)
   PIPELINE_RUN_ID     KFP run ID of a previous full pipeline run (required for --analysis-only)
   PROJECT_SLUG        Optional project slug for multi-repo runs
@@ -104,6 +106,18 @@ repos_json = os.environ.get("KFP_TRIGGER_REPOS_JSON", "")
 workspace = os.environ.get("KFP_TRIGGER_WORKSPACE") or None
 if repos_json:
     parsed_repos = json.loads(repos_json)
+    if os.environ.get("KFP_TRIGGER_PIPELINE") == "single_repo_with_context":
+        import sys
+        from utils.repo_catalog import require_focal_in_list
+        try:
+            require_focal_in_list(
+                params.get("git_repo", ""),
+                params.get("git_branch") or "main",
+                parsed_repos,
+            )
+        except ValueError as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            raise SystemExit(1)
     has_creds = any(isinstance(r, dict) and str(r.get("git_token") or "").strip() for r in parsed_repos)
     try:
         log_repos(parsed_repos, workspace=workspace)
@@ -111,7 +125,7 @@ if repos_json:
         if has_creds:
             raise
         logging.warning("log_repos failed; continuing with pipeline submission.", exc_info=True)
-    if os.environ.get("KFP_TRIGGER_PIPELINE") == "multi_repo":
+    if os.environ.get("KFP_TRIGGER_PIPELINE") in ("multi_repo", "single_repo_with_context"):
         params["runnable_repos"] = json.dumps([
             {"git_repo": r["git_repo"], "git_branch": r.get("git_branch") or "main"}
             for r in parsed_repos
@@ -137,6 +151,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --single-repo)   MODE="single"; shift ;;
         --multi-repo)    MODE="multi"; shift ;;
+        --single-repo-with-context) MODE="single_repo_with_context"; shift ;;
         --analysis-only) ANALYSIS_ONLY="true"; shift ;;
         --project-slug)
             PROJECT_SLUG="${2:-}"
@@ -150,6 +165,11 @@ while [[ $# -gt 0 ]]; do
         *) echo "Error: Unknown argument: $1" >&2; usage; exit 1 ;;
     esac
 done
+
+if [[ "$MODE" == "single_repo_with_context" && "$ANALYSIS_ONLY" == "true" ]]; then
+    echo "Error: --analysis-only is not supported with --single-repo-with-context." >&2
+    exit 1
+fi
 
 if [[ "$ANALYSIS_ONLY" == "true" && -z "$PIPELINE_RUN_ID" ]]; then
     echo "Error: PIPELINE_RUN_ID must be set and non-empty for --analysis-only." >&2
@@ -169,6 +189,18 @@ if [[ "$MODE" == "single" ]]; then
         "{\"git_repo\": \"$GIT_REPO\", \"git_branch\": \"$GIT_BRANCH\", \"parent_source_path\": \"$SOURCE_PATH\", \"parent_target_path\": \"$TARGET_PATH\", \"pipeline_run_id\": \"$PIPELINE_RUN_ID\", \"project_workspace\": \"$PROJECT_WORKSPACE\"}" \
         "[{\"git_repo\": \"$GIT_REPO\", \"git_branch\": \"$GIT_BRANCH\"}]" \
         "$ANALYSIS_ONLY"
+elif [[ "$MODE" == "single_repo_with_context" ]]; then
+    if [[ -z "$GIT_REPO" ]]; then
+        echo "Error: GIT_REPO must be set and non-empty for --single-repo-with-context." >&2
+        exit 1
+    fi
+    if [[ -z "${GIT_REPO_LIST_CONTENTS:-}" ]]; then
+        echo "Error: GIT_REPO_LIST_CONTENTS must be set and non-empty for --single-repo-with-context." >&2
+        exit 1
+    fi
+    trigger_pipeline "single_repo_with_context" "single_repo_with_context_${TIMESTAMP}" \
+        "{\"git_repo\": \"$GIT_REPO\", \"git_branch\": \"$GIT_BRANCH\", \"parent_source_path\": \"$SOURCE_PATH\", \"parent_target_path\": \"$TARGET_PATH\", \"project_slug\": \"$PROJECT_SLUG\", \"project_workspace\": \"$PROJECT_WORKSPACE\"}" \
+        "${GIT_REPO_LIST_CONTENTS}"
 else
     trigger_pipeline "multi_repo" "multi_repo_${TIMESTAMP}" \
         "{\"parent_source_path\": \"$SOURCE_PATH\", \"parent_target_path\": \"$TARGET_PATH\", \"pipeline_run_id\": \"$PIPELINE_RUN_ID\", \"project_slug\": \"$PROJECT_SLUG\", \"project_workspace\": \"$PROJECT_WORKSPACE\"}" \

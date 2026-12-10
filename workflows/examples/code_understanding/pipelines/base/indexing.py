@@ -14,7 +14,8 @@ from utils.otel_utils import enable_telemetry
 @enable_telemetry
 def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                             git_repo: str = "", git_branch: str = "", multi_repo: bool = False,
-                            pipeline_run_id: str = "", project_slug: str = ""):
+                            pipeline_run_id: str = "", project_slug: str = "",
+                            scan_mode: str = "", git_repos: list | None = None):
     """Generates a GraphRAG index from the provided codebase."""
     if pipeline_run_id:
         return
@@ -25,17 +26,21 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
     from utils.graphrag_utils import DependencyAnalyzer
     from pipelines.graphrag import run_graphrag
     from utils.pipeline_utils import sanitize_slug
+    from utils.prompt_utils import resolve_repository_arguments
 
     nest_asyncio.apply()
 
-    git_repo = git_repo or os.getenv("GIT_REPO", "")
+    git_repo = "" if multi_repo else git_repo or os.getenv("GIT_REPO", "")
     git_branch = git_branch or os.getenv("GIT_BRANCH", "main")
+    git_repos = resolve_repository_arguments(
+        git_repo=git_repo, git_branch=git_branch, git_repos=git_repos, use_run_repos=multi_repo)
     clean_project_slug = sanitize_slug(project_slug)
     git_slug = (
         clean_project_slug
         if (multi_repo and clean_project_slug)
         else (generate_git_slug(git_repo, git_branch) if git_repo else None)
     )
+    scan_tags = {"scan_mode": scan_mode} if scan_mode else {}
 
     status = "fail"
 
@@ -53,14 +58,17 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
             codebase_path,
             os.path.join(codebase_path, "input"),
             os.path.join(codebase_path, "output"),
-            os.path.dirname(codebase_path),
             graphrag_source_path,
             os.path.join(graphrag_source_path, "input"),
             os.path.join(graphrag_source_path, "output"),
-            os.path.dirname(graphrag_source_path),
-            os.getenv("PARENT_TARGET_PATH", "target"),
-            os.getenv("PARENT_SOURCE_PATH", "source"),
         ]
+        if multi_repo:
+            candidate_dirs.extend([
+                os.path.dirname(codebase_path),
+                os.path.dirname(graphrag_source_path),
+                os.getenv("PARENT_TARGET_PATH", "target"),
+                os.getenv("PARENT_SOURCE_PATH", "source"),
+            ])
         if git_slug:
             candidate_dirs.extend([
                 os.path.join(os.getenv("PARENT_TARGET_PATH", "target"), git_slug),
@@ -74,9 +82,9 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
             dur_tracker = DurationTracker.get_instance()
             for dur_file in find_all_telemetry_files(candidate_dirs, "durations.json"):
                 dur_tracker.load_and_merge(dur_file, current_stage="Indexing")
-                if not git_slug and dur_tracker.git_slug:
+                if not multi_repo and not git_slug and dur_tracker.git_slug:
                     git_slug = dur_tracker.git_slug
-                if not git_repo and dur_tracker.git_repo:
+                if not multi_repo and not git_repo and dur_tracker.git_repo:
                     git_repo = dur_tracker.git_repo
             try:
                 dur_tracker.download_from_mlflow(git_slug=git_slug, multi_repo=multi_repo, current_stage="Indexing")
@@ -98,9 +106,9 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
             token_tracker.enable_openai_tracking(category="GraphRAG Indexing")
             for tokens_file in find_all_telemetry_files(candidate_dirs, "tokens.json"):
                 token_tracker.load_and_merge(tokens_file, current_stage="Indexing")
-                if not git_slug and token_tracker.git_slug:
+                if not multi_repo and not git_slug and token_tracker.git_slug:
                     git_slug = token_tracker.git_slug
-                if not git_repo and token_tracker.git_repo:
+                if not multi_repo and not git_repo and token_tracker.git_repo:
                     git_repo = token_tracker.git_repo
             try:
                 token_tracker.download_from_mlflow(git_slug=git_slug, multi_repo=multi_repo, current_stage="Indexing", only_current_run=False)
@@ -112,10 +120,11 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
         code_tracker = None
         try:
             from utils.code_metrics_tracker import CodeMetricsTracker, extract_data_generation_code_metrics
-            code_tracker = CodeMetricsTracker.get_instance()
+            code_tracker = CodeMetricsTracker.get_instance(git_slug=git_slug, git_repo=git_repo)
             extract_data_generation_code_metrics(candidate_dirs, code_tracker)
-            git_slug = git_slug or code_tracker.git_slug
-            git_repo = git_repo or code_tracker.git_repo
+            if not multi_repo:
+                git_slug = git_slug or code_tracker.git_slug
+                git_repo = git_repo or code_tracker.git_repo
             code_tracker.download_from_mlflow(git_slug=git_slug, multi_repo=multi_repo, current_stage="Indexing")
         except Exception as e:
             logging.debug("Code metrics handling in indexing: %s", e)
@@ -168,7 +177,9 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                 prepare_indexing_config(graphrag_source_path,
                                         git_slug=git_slug or "",
                                         git_repo=git_repo or "",
-                                        multi_repo=multi_repo)
+                                        multi_repo=multi_repo,
+                                        git_repos=git_repos,
+                                        **({"scan_mode": scan_mode} if scan_mode else {}))
             cm_copy = dur_tracker.measure(stage="Indexing", step="Copy Source to Input") if dur_tracker else nullcontext()
             with cm_copy:
                 logging.info("Copying source code to GraphRAG directory...")
@@ -178,6 +189,7 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                     for base_t in ["durations", "tokens", "project_metrics", "benchmark_results"]
                     for suffix in [".json", ".txt", "_metadata.txt"]
                 }
+                excluded_files.add("repo_catalog.json")
                 # Multi-repo artifacts and reused inputs can contain nested telemetry.
                 # Let removal failures stop indexing rather than ingesting those files.
                 for root, _, files in os.walk(f"{graphrag_source_path}/input"):
@@ -211,7 +223,19 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
             )
             with cm_exec:
                 logging.info(f"Running index for git_slug={git_slug}, multi_repo={multi_repo}...")
-                run_graphrag(graphrag_source_path)
+                # Only single-repo-with-context passes a scan_mode; other runs skip this and never see the flag.
+                per_repository_env = None
+                if scan_mode:
+                    from provenance.pipeline import PER_REPOSITORY_ENV
+                    from utils.repo_catalog import SCAN_MODE
+                    if scan_mode == SCAN_MODE:
+                        per_repository_env = PER_REPOSITORY_ENV
+                        os.environ[per_repository_env] = "1"
+                try:
+                    run_graphrag(graphrag_source_path)
+                finally:
+                    if per_repository_env:
+                        os.environ.pop(per_repository_env, None)
         finally:
             # Extract indexing tokens from GraphRAG output files (stats.json, text_units.parquet)
             if token_tracker:
@@ -289,7 +313,7 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                                          artifact_path=artifact_path,
                                          tags={"git_slug": str(git_slug or "multi-repo"),
                                                "category": "indexing",
-                                               "multi_repo": str(multi_repo)})
+                                               "multi_repo": str(multi_repo), **scan_tags})
 
         status = "success"
 
@@ -324,7 +348,7 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
 
             content=json.dumps(result),
 
-            tags={"git_slug": git_slug, "category": "indexing", "multi_repo": multi_repo},
+            tags={"git_slug": git_slug, "category": "indexing", "multi_repo": multi_repo, **scan_tags},
 
         )
 
@@ -418,7 +442,8 @@ class IndexingPipeline:
 
     @enable_telemetry
     def run(self, codebase_path: str, graphrag_source_path: str, git_repo: str, git_branch: str,
-            multi_repo: bool = False, project_slug: str = ""):
+            multi_repo: bool = False, project_slug: str = "", scan_mode: str = "",
+            git_repos: list | None = None):
         """Generates a GraphRAG index and returns a status dict."""
         import traceback
         import os
@@ -429,7 +454,7 @@ class IndexingPipeline:
                                     graphrag_source_path=graphrag_source_path,
                                     git_repo=git_repo, git_branch=git_branch,
                                     multi_repo=multi_repo,
-                                    project_slug=project_slug)
+                                    project_slug=project_slug, scan_mode=scan_mode, git_repos=git_repos)
 
             logging.info("GraphRAG index generation complete.")
 
@@ -469,8 +494,17 @@ class IndexingPipeline:
         graphrag_source_path: str = None,
         pipeline_run_id: str = "",
         project_slug: str = "",
+        git_repos: list | None = None,
+        scan_mode: str = "",
+        git_repo: str = "",
+        git_branch: str = "",
     ):
-        """Runs GraphRAG indexing and evaluation across the combined multi-repo codebase."""
+        """Runs GraphRAG indexing and evaluation across the combined multi-repo codebase.
+
+        In single-repo-with-context mode (``scan_mode``) the index is built from an annotated copy
+        that also names the focal repository's imports of sibling code; the path is returned for
+        the focal report.
+        """
         if pipeline_run_id:
             return
 
@@ -479,7 +513,8 @@ class IndexingPipeline:
         from utils.loader_utils import download_code_metadata_directories
         from utils.pipeline_utils import generate_multi_repo_slug
 
-        git_repos = DefaultAssetLoader().load_run_repos()
+        from utils.prompt_utils import resolve_repository_arguments
+        git_repos = resolve_repository_arguments(git_repos=git_repos, use_run_repos=True)
         resolved_slug = generate_multi_repo_slug(git_repos, project_slug=project_slug)
 
         if graphrag_source_path is None:
@@ -492,17 +527,30 @@ class IndexingPipeline:
 
         download_code_metadata_directories(git_repos, parent_target_path)
 
+        codebase_path = parent_target_path
+        if scan_mode:
+            from utils.repo_catalog import SCAN_MODE, prepare_context_codebase
+
+            if scan_mode == SCAN_MODE:
+                # A sibling of parent_target_path, never inside it, so a plain multi-repo index cannot pick it up.
+                codebase_path = f"{os.path.normpath(parent_target_path)}-{SCAN_MODE}"
+                prepare_context_codebase(git_repo, git_branch or "main", git_repos,
+                                         parent_target_path, codebase_path)
+
         result = self.run(
-            codebase_path=parent_target_path,
+            codebase_path=codebase_path,
             graphrag_source_path=graphrag_source_path,
             git_repo="",
             git_branch="",
             multi_repo=True,
             project_slug=resolved_slug,
+            scan_mode=scan_mode,
+            git_repos=git_repos,
         )
 
         if result.get("status") != "success":
             raise Exception(f"GraphRAG indexing failed: {result.get('fail_message', '')}")
+        return graphrag_source_path
 
 
 ##############################################################################

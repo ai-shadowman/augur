@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import ssl
@@ -28,6 +29,17 @@ logging.basicConfig(level=os.environ.get('LOGLEVEL', 'INFO').upper())
 import pandas as pd
 
 
+# Appended after the scope metadata in single-repo-with-context report prompts only.
+CONTEXT_REPORT_RULES = """
+Repository scope rules (single-repo-with-context):
+- focal_repository_slug names the repository this report is about. Every other URL in indexed_repository_urls is a context repository: its source was scanned and indexed together with the focal repository, so its code is evidence for this report. Never describe a context repository as excluded, unscanned, or unavailable.
+- Consider every context repository for its effect on the focal repository, whether or not the focal code imports it: message brokers, queues and payload formats; RPC or HTTP contracts and schemas; shared libraries and versions; databases; runtime, build, and deployment settings. For each context repository, state the effects on the focal repository that its own files support, citing the owning repository URL and file paths, and what they mean for the focal repository's migration; or state that the indexed evidence shows no effect on the focal repository.
+- Ownership and coverage are separate facts. Preserve the owning repository URL/slug from source provenance and "provided by repository" import annotations for every component, finding, and migration action. Do not present context-repository code as part of the focal repository, and do not merge repositories into a "monorepo" because their entities appear in the same graph, community, or summary.
+- Call a repository or path "excluded" or "not scanned" only when explicit scan metadata or scope instructions establish that fact at that scope. An ignored path does not exclude its whole repository. Repository headings in an ignored-locations inventory identify ownership; they are not exclusion entries.
+- Source provenance and explicit scope metadata take precedence over earlier generated answers. Correct unsupported exclusion or ownership claims instead of repeating them in later findings, migration plans, or JSON.
+"""
+
+
 class DependencyAnalyzer:
     """Query GraphRAG for dependency analysis"""
 
@@ -41,6 +53,9 @@ class DependencyAnalyzer:
         self.git_slug = git_slug
 
         self.multi_repo = multi_repo
+        # Search may auto-detect graph identities; reports must retain the supplied arguments.
+        self._requested_git_slug = git_slug
+        self._requested_multi_repo = multi_repo
 
         from utils.token_tracker import TokenCostTracker
         self.token_tracker = token_tracker or TokenCostTracker.get_instance()
@@ -731,10 +746,23 @@ class DependencyAnalyzer:
         }
 
     @timed("analysis.report")
-    async def generate_migration_report(self):
+    async def generate_migration_report(self, scan_mode: str = "", git_repos: list | None = None):
         """Generate a high-level migration report"""
 
         from loaders.default_asset_loader import DefaultAssetLoader
+        from utils.prompt_utils import format_repository_scope, resolve_repository_arguments
+
+        git_repos = resolve_repository_arguments(git_repos=git_repos)
+        self.multi_repo = self._requested_multi_repo or (
+            not self._requested_git_slug and len({repo["git_repo"] for repo in git_repos}) > 1)
+        self.git_slug = self._requested_git_slug
+        if not self.git_slug and not self.multi_repo:
+            from utils.code_utils import generate_slug_from_repo
+
+            repo = git_repos[0]
+            self.git_slug = generate_slug_from_repo(repo["git_repo"], repo.get("git_branch") or "main")
+        authoritative_scope = format_repository_scope(
+            git_repos, focal_slug="" if self.multi_repo else self.git_slug)
 
         loader = DefaultAssetLoader()
 
@@ -758,10 +786,13 @@ class DependencyAnalyzer:
                 self.graphrag_dir,
                 os.path.join(self.graphrag_dir, "output"),
                 os.path.join(self.graphrag_dir, "input"),
-                os.path.dirname(self.graphrag_dir),
-                os.getenv("PARENT_TARGET_PATH", "target"),
-                os.getenv("PARENT_SOURCE_PATH", "source"),
             ]
+            if self.multi_repo:
+                candidate_dirs.extend([
+                    os.path.dirname(self.graphrag_dir),
+                    os.getenv("PARENT_TARGET_PATH", "target"),
+                    os.getenv("PARENT_SOURCE_PATH", "source"),
+                ])
             if self.git_slug:
                 candidate_dirs.extend([
                     os.path.join(os.getenv("PARENT_TARGET_PATH", "target"), self.git_slug),
@@ -770,7 +801,7 @@ class DependencyAnalyzer:
                 ])
             for dur_file in find_all_telemetry_files(candidate_dirs, "durations.json"):
                 dur_tracker.load_and_merge(dur_file, current_stage="Analysis")
-                if not self.git_slug and dur_tracker.git_slug:
+                if not self.multi_repo and not self.git_slug and dur_tracker.git_slug:
                     self.git_slug = dur_tracker.git_slug
             try:
                 dur_tracker.download_from_mlflow(git_slug=self.git_slug, multi_repo=self.multi_repo, current_stage="Analysis")
@@ -784,7 +815,7 @@ class DependencyAnalyzer:
                 from utils.duration_tracker import find_all_telemetry_files
                 for tokens_file in find_all_telemetry_files(candidate_dirs, "tokens.json"):
                     self.token_tracker.load_and_merge(tokens_file, current_stage="Analysis")
-                    if not self.git_slug and self.token_tracker.git_slug:
+                    if not self.multi_repo and not self.git_slug and self.token_tracker.git_slug:
                         self.git_slug = self.token_tracker.git_slug
                 try:
                     self.token_tracker.download_from_mlflow(
@@ -802,7 +833,7 @@ class DependencyAnalyzer:
             from utils.code_metrics_tracker import CodeMetricsTracker, extract_data_generation_code_metrics
             code_tracker = CodeMetricsTracker.get_instance(git_slug=self.git_slug)
             extract_data_generation_code_metrics(candidate_dirs, code_tracker)
-            if not self.git_slug and code_tracker.git_slug:
+            if not self.multi_repo and not self.git_slug and code_tracker.git_slug:
                 self.git_slug = code_tracker.git_slug
             code_tracker.download_from_mlflow(git_slug=self.git_slug, multi_repo=self.multi_repo, current_stage="Analysis")
         except Exception as e:
@@ -813,7 +844,23 @@ class DependencyAnalyzer:
 
         report_start_perf = time.perf_counter()
 
-        git_urls = self._extract_indexed_git_urls()
+        git_urls = {repo["git_repo"] for repo in git_repos}
+        # Only single-repo-with-context prompts carry scope metadata; other runs' prompts are unchanged.
+        repository_scope_context = ""
+        if scan_mode:
+            from utils.repo_catalog import SCAN_MODE
+
+            if scan_mode == SCAN_MODE:
+                repository_scope_context = (
+                    "\n\n--- BEGIN REPOSITORY SCOPE METADATA ---\n"
+                    + json.dumps({
+                        "scan_mode": scan_mode,
+                        "focal_repository_slug": None if self.multi_repo else self.git_slug or None,
+                        "indexed_repository_urls": sorted(git_urls),
+                    })
+                    + "\n--- END REPOSITORY SCOPE METADATA ---\n"
+                    + CONTEXT_REPORT_RULES
+                )
 
         git_urls_list = "\n".join("- " + url for url in sorted(git_urls))
         title = f"# Migration Report\n{git_urls_list}\n\n---\n"
@@ -871,6 +918,7 @@ class DependencyAnalyzer:
                         "\nAccount for these coverage gaps without inferring excluded content. "
                         "Do not repeat the inventory; it appears separately in the report.\n"
                     )
+                prompt += repository_scope_context + authoritative_scope
                 result = await self.query_with_llm(prompt,
                                                    bypass_index=bypass_index,
                                                    use_global=use_global)

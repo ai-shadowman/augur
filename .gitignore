@@ -54,3 +54,8 @@ PROMPT_ANALYSIS*.md
 # GraphRAG copies the prompts it runs with into a prompts/ directory beside the
 # index. The tracked source of truth is assets/graphrag/.
 workflows/examples/code_understanding/prompts/
+
+# Local runtime configuration (keep tracked templates and README)
+.augurconfig/*
+!.augurconfig/README.md
+!.augurconfig/*.example.json

@@ -34,6 +34,7 @@ AUGUR features end-to-end telemetry embedded directly into its execution reports
 - OpenShift CLI (`oc`)
 - Helm CLI (`helm`)
 - Make (`make`)
+- Python 3 (`python3`) — required on the host when Make validates repository-list JSON files
 
 ## Disconnected / Air-Gapped Environment Considerations
 
@@ -63,10 +64,23 @@ export EMBED_LLM_MODEL="e5-mistral-7b-instruct"
 python workflows/examples/code_understanding/pipelines/orchestrator.py
 ```
 
+> Note: Direct local Python execution does not automatically read `GIT_REPO_LIST` file paths or `.augurconfig/repo_list.json`. Multi-repo and context-mode local runs read `GIT_REPO_LIST_CONTENTS` (JSON string, e.g., `export GIT_REPO_LIST_CONTENTS="$(cat .augurconfig/repo_list.json)"`) or fall back to the configured asset loader.
+
 ### Running in OpenShift AI Pipelines (Kubeflow)
-Deploy Helm templates and compile pipelines to YAML:
+Copy the host environment template and repository list example before deploying:
+```bash
+cp .env.template .env
+cp .augurconfig/repo_list.example.json .augurconfig/repo_list.json
+```
+Edit `.env` and `.augurconfig/repo_list.json` (both are gitignored and stay outside container images; see 👉 **[.augurconfig/README.md](.augurconfig/README.md)**). Deploy Helm templates, sync the `code-understanding-env` Secret, and upload pipelines:
 ```bash
 make install
+```
+Update host configuration later without rebuilding container images, then trigger a pipeline run (`make run-pipelines` defaults to `--single-repo`):
+```bash
+make update-secrets
+make run-pipelines ARGS="--multi-repo"
+make run-pipelines ARGS="--single-repo-with-context"
 ```
 Benchmark your LLM endpoint concurrency in OpenShift before or independently of a pipeline run:
 ```bash
@@ -94,6 +108,7 @@ make oc-deploy-console-plugin
 For full architecture, build, and deployment options, see 👉 **[README_CONSOLE.md](README_CONSOLE.md)**.
 
 ## Documentation & Guides
+- 👉 **[.augurconfig/README.md](.augurconfig/README.md)**: Host-managed `.augurconfig/` setup, `repo_list.json` format, path overrides (`GIT_REPO_LIST` / `PIPELINE_GIT_REPO_LIST`), and Secret delivery (`GIT_REPO_LIST_CONTENTS`).
 - 👉 **[README_CONSOLE.md](README_CONSOLE.md)**: Code Understanding Console UI & OpenShift Console Plugin overview, build targets, and deployment guide.
 - 👉 **[README_TRACING.md](README_TRACING.md)**: Distributed tracing setup (required OpenShift operators, `make deploy-otel`, and querying traces by `kfp.run_id` in OpenShift **Observe → Traces** and **MLflow**).
 - 👉 **[GUILDLLM_README.MD](GUILDLLM_README.MD)**: GuideLLM dynamic concurrency benchmarking (`make benchmark-llm` standalone OpenShift job and `benchmark_llm_op` pre-pipeline auto-tuning).

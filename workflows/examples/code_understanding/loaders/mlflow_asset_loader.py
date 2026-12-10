@@ -820,7 +820,7 @@ class MlFlowAssetLoader(AssetLoader):
             )
 
     def load_run_repos(self, run_id: str | None = None) -> list:
-        """Loads the repo list from MLflow, scoped by run_id if set, falling back to GIT_REPO_LIST_CONTENTS."""
+        """Load original run arguments; only unpinned lookups may fall back to the environment."""
         from utils.pipeline_utils import get_pipeline_run_id
 
         asset_tags: dict = {"category": "repositories"}
@@ -840,6 +840,8 @@ class MlFlowAssetLoader(AssetLoader):
         except Exception:
             logging.debug("load_run_repos: no pipeline-scoped repo list found", exc_info=True)
 
+        if run_id:
+            return []
         return json.loads(os.getenv("GIT_REPO_LIST_CONTENTS", "[]") or "[]")
 
     def load_catalog_repos(self) -> list:

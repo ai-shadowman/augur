@@ -241,7 +241,7 @@ class TestDurationTracker(unittest.TestCase):
             with patch('loaders.default_asset_loader.DefaultAssetLoader', return_value=mock_loader), \
                  patch.object(analyzer, 'query_with_llm', side_effect=["Overview content", '{"plan": []}']):
 
-                report = asyncio.run(analyzer.generate_migration_report())
+                report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
                 self.assertIn("### LLM Token Usage & Cost Summary", report)
                 self.assertIn("### Pipeline Execution Duration Summary", report)
@@ -287,7 +287,7 @@ class TestDurationTracker(unittest.TestCase):
             with patch('loaders.default_asset_loader.DefaultAssetLoader', return_value=mock_loader), \
                  patch.object(analyzer, 'query_with_llm', return_value="Multi repo overview"):
 
-                report = asyncio.run(analyzer.generate_migration_report())
+                report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
     def test_load_and_merge_from_file(self):
         """Verify load_and_merge reads from file and avoids duplicating steps."""
@@ -347,7 +347,7 @@ class TestDurationTracker(unittest.TestCase):
             with patch('loaders.default_asset_loader.DefaultAssetLoader', return_value=mock_loader), \
                  patch.object(analyzer, 'query_with_llm', side_effect=["Overview content", '{"plan": []}']):
 
-                report = asyncio.run(analyzer.generate_migration_report())
+                report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
                 # Duration table MUST be present even though tracker had 0 prior records
                 self.assertIn("### Pipeline Execution Duration Summary", report)
@@ -576,7 +576,7 @@ class TestDurationTracker(unittest.TestCase):
                 analyzer = DependencyAnalyzer(root_dir=temp_graphrag_dir, token_tracker=analyzer_tok)
 
                 with patch.object(analyzer, 'query_with_llm', side_effect=["Overview body", "### Code Migration Plan (JSON)\n[]"]):
-                    report = asyncio.run(analyzer.generate_migration_report())
+                    report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
                     # Check that Data Generation metrics from input/ were loaded and displayed
                     self.assertIn("Reset Environment", report)
@@ -998,7 +998,7 @@ class TestDurationTracker(unittest.TestCase):
                      "PARENT_TARGET_PATH": os.path.join(tmp_dir, "target"),
                      "PARENT_SOURCE_PATH": os.path.join(tmp_dir, "source"),
                  }):
-                report = asyncio.run(analyzer.generate_migration_report())
+                report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
             self.assertIn("### Pipeline Execution Duration Summary", report)
             self.assertIn("Data Generation", report)

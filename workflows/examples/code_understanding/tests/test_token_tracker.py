@@ -16,7 +16,7 @@ if BASE_DIR not in sys.path:
 # Provide mock stubs for container dependencies when running in local environments
 for pkg_name in [
     "graphrag", "graphrag.api", "graphrag.config", "graphrag.config.load_config",
-    "pandas", "yaml", "mlflow", "mlflow.tracking", "mlflow.metrics", "mlflow.metrics.genai",
+    "pandas", "yaml", "mlflow", "mlflow.version", "mlflow.tracking", "mlflow.metrics", "mlflow.metrics.genai",
     "requests", "deepeval",
     "pyvis", "pyvis.network", "networkx", "matplotlib", "matplotlib.pyplot", "litellm"
 ]:
@@ -228,7 +228,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             with patch('loaders.default_asset_loader.DefaultAssetLoader', return_value=mock_loader), \
                  patch.object(analyzer, 'query_with_llm', side_effect=["Overview content", '{"plan": []}']):
 
-                report = asyncio.run(analyzer.generate_migration_report())
+                report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
                 self.assertIn("### LLM Token Usage & Cost Summary", report)
                 self.assertIn("### Code Migration Plan (JSON)", report)
@@ -343,7 +343,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             analyzer.query_with_llm = fake_query
 
             with patch('loaders.default_asset_loader.DefaultAssetLoader', return_value=mock_loader):
-                asyncio.run(analyzer.generate_migration_report())
+                asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
             # Prompt 0 declared search_mode: local -> use_global must be False even with multi_repo=True
             self.assertFalse(calls_recorded[0]["use_global"])
@@ -358,9 +358,39 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
         with patch('loaders.default_asset_loader.DefaultAssetLoader'), \
              patch('utils.loader_utils.download_result_directory'), \
              patch.object(pipeline, 'run', return_value="# Migration Report Content") as mock_run:
-            result = pipeline.run_multi_repo()
+            result = pipeline.run_multi_repo(git_repos=[{"git_repo": "https://github.com/org/repo"}])
             self.assertEqual(result, "# Migration Report Content")
             mock_run.assert_called_once()
+
+    def run_analysis(self, **kwargs):
+        from pipelines.base.analysis import AnalysisPipeline
+        mock_loader = MagicMock()
+        mock_analyzer = MagicMock(token_tracker=None)
+        mock_analyzer.generate_migration_report = AsyncMock(return_value="# Migration Report Content")
+
+        with patch('loaders.default_asset_loader.DefaultAssetLoader', return_value=mock_loader), \
+             patch('utils.graphrag_utils.DependencyAnalyzer', return_value=mock_analyzer), \
+             patch('utils.duration_tracker.find_all_telemetry_files', return_value=[]), \
+             patch('utils.duration_tracker.DurationTracker.get_instance', return_value=None), \
+             patch('utils.code_metrics_tracker.CodeMetricsTracker.get_instance', return_value=None), \
+             patch.dict(os.environ, {'GIT_REPO': ''}):
+            AnalysisPipeline.run.__wrapped__(AnalysisPipeline(), "graphrag", multi_repo=True,
+                                            git_repos=[{"git_repo": "https://github.com/org/repo"}], **kwargs)
+        mock_analyzer.generate_migration_report.assert_awaited_once_with(
+            scan_mode=kwargs.get("scan_mode", ""), git_repos=[{"git_repo": "https://github.com/org/repo"}])
+        return mock_loader.log_results
+
+    def test_analysis_tags_carry_scan_mode_when_given(self):
+        log_results = self.run_analysis(scan_mode="single-repo-with-context")
+        log_results.assert_called_once()
+        self.assertEqual(log_results.call_args.kwargs["tags"]["scan_mode"], "single-repo-with-context")
+
+    def test_analysis_tags_have_no_scan_mode_key_by_default(self):
+        log_results = self.run_analysis()
+        log_results.assert_called_once()
+        # Exactly today's tags: no scan_mode key.
+        self.assertEqual(log_results.call_args.kwargs["tags"],
+                         {"git_slug": "multi-repo-repo-main", "multi_repo": "True", "category": "analysis"})
 
     def test_multi_repo_token_table_placed_at_end(self):
         """Verify that in multi-repo mode, the LLM token summary table is placed at the very end of the report."""
@@ -389,7 +419,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             analyzer.query_with_llm = fake_query
 
             with patch('loaders.default_asset_loader.DefaultAssetLoader', return_value=mock_loader):
-                report = asyncio.run(analyzer.generate_migration_report())
+                report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
             self.assertIn("### LLM Token Usage & Cost Summary", report)
             rec_pos = report.index("### Recommended Migration Order")
@@ -612,7 +642,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
             analyzer = DependencyAnalyzer(root_dir="/dummy/dir", git_slug="test-slug")
 
             with patch.object(analyzer, 'query_with_llm', side_effect=["Overview text", "### Code Migration Plan (JSON)\n[]"]):
-                report = asyncio.run(analyzer.generate_migration_report())
+                report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
                 self.assertIn("### LLM Token Usage & Cost Summary", report)
                 self.assertIn("### Pipeline Execution Duration Summary", report)
@@ -1151,7 +1181,7 @@ class TestDependencyAnalyzerIntegration(unittest.TestCase):
                 analyzer = DependencyAnalyzer(root_dir=tmp_dir, git_slug="test-slug")
 
                 with patch.object(analyzer, 'query_with_llm', side_effect=["Overview text", "### Code Migration Plan (JSON)\n[]"]):
-                    report = asyncio.run(analyzer.generate_migration_report())
+                    report = asyncio.run(analyzer.generate_migration_report(git_repos=[{"git_repo": "https://github.com/org/repo", "git_branch": "main"}]))
 
                     self.assertIn("### LLM Token Usage & Cost Summary", report)
                     self.assertIn("GraphRAG Indexing", report)
