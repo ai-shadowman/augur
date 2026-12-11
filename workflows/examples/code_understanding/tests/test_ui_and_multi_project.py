@@ -517,6 +517,8 @@ class TestUIStaticAndTemplates(unittest.TestCase):
         html = html_path.read_text(encoding="utf-8")
         js = js_path.read_text(encoding="utf-8")
         self.assertIn('id="ns-select"', html)
+        self.assertIn("<title>Augur</title>", html)
+        self.assertIn('<span class="cu-brand-title">Augur</span>', html)
         self.assertNotIn('id="ws-row"', html)
         self.assertNotIn('id="ws-select"', html)
         self.assertIn('id="project-slug-group"', html)
