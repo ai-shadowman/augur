@@ -187,7 +187,15 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = _frame_ancestors_csp()
-        if path in ("/", "/index.html", "/static/index.html", "/static/app.js"):
+        if path in (
+            "/",
+            "/index.html",
+            "/favicon.ico",
+            "/static/index.html",
+            "/static/app.js",
+            "/static/augur-logo.png",
+            "/static/favicon.png",
+        ):
             for hdr, val in _NO_CACHE_HEADERS.items():
                 response.headers[hdr] = val
         return response
@@ -222,7 +230,7 @@ def index() -> FileResponse:
 
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon() -> FileResponse:
-    return FileResponse(STATIC_DIR / "favicon.png", media_type="image/png")
+    return FileResponse(STATIC_DIR / "favicon.png", media_type="image/png", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/healthz", tags=["meta"])

@@ -670,6 +670,15 @@ class TestUIStaticAndTemplates(unittest.TestCase):
         self.assertLess(pkg_idx, src_idx)
         self.assertLess(nginx_idx, dist_idx)
 
+        dockerignore_lines = [
+            line.strip()
+            for line in (_REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertIn("!ui/static/*.png", dockerignore_lines)
+        if "*.png" in dockerignore_lines:
+            self.assertLess(dockerignore_lines.index("*.png"), dockerignore_lines.index("!ui/static/*.png"))
+
 
 class TestEvaluatorImprovements(unittest.TestCase):
     @classmethod
