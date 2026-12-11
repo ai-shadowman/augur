@@ -50,7 +50,6 @@ blocks:
       block_name: get_code_metadata
       input_cols: extract_metadata_prompt
       output_cols: extracted_code_metadata
-      max_tokens: 64000
       async_mode: true
       n: 1
 
