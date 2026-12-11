@@ -220,6 +220,11 @@ def index() -> FileResponse:
     )
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> FileResponse:
+    return FileResponse(STATIC_DIR / "favicon.png", media_type="image/png")
+
+
 @app.get("/healthz", tags=["meta"])
 def healthz() -> dict[str, str]:
     return {"status": "ok"}

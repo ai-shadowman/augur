@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Code Understanding</title>
+  <link rel="icon" type="image/png" href="static/favicon.png" />
   <style>
     :root {
       --cu-red: #ee0000;
@@ -167,7 +168,7 @@
       margin-bottom: 0.5rem;
       gap: 0.35rem;
     }
-    .cu-brand-icon { margin-bottom: 0.35rem; flex-shrink: 0; }
+    .cu-brand-icon { display: block; width: 9.75rem; max-width: 100%; height: auto; margin-bottom: 0.35rem; flex-shrink: 0; }
     .cu-brand-eyebrow { font-size: 0.7rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--cu-gray); line-height: 1.3; }
     .cu-brand-title { font-size: 1.05rem; font-weight: 700; color: var(--cu-text); line-height: 1.2; }
     .cu-brand-sub { font-size: 0.75rem; color: var(--cu-gray); line-height: 1.4; }
@@ -825,18 +826,8 @@
   <div class="cu-shell">
     <aside class="cu-rail">
       <div class="cu-brand">
-        <svg class="cu-brand-icon" width="42" height="42" viewBox="0 0 42 42" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-          <rect x="3" y="27" width="7" height="12" rx="1.5" fill="#ee0000" opacity="0.7"/>
-          <rect x="13" y="20" width="7" height="19" rx="1.5" fill="#ee0000" opacity="0.85"/>
-          <rect x="23" y="13" width="7" height="26" rx="1.5" fill="#ee0000"/>
-          <rect x="33" y="18" width="6" height="21" rx="1.5" fill="#ee0000" opacity="0.6"/>
-          <polyline points="6.5,25 16.5,17 26.5,11 36,16" stroke="#ee0000" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-          <circle cx="6.5" cy="25" r="2.5" fill="#ee0000"/>
-          <circle cx="16.5" cy="17" r="2.5" fill="#ee0000"/>
-          <circle cx="26.5" cy="11" r="2.5" fill="#ee0000"/>
-          <circle cx="36" cy="16" r="2.5" fill="#ee0000"/>
-        </svg>
-        <span class="cu-brand-eyebrow">Agent Mesh for Software Modernization</span>
+        <img class="cu-brand-icon" src="static/augur-logo.png" width="156" height="53" alt="" aria-hidden="true" />
+        <span class="cu-brand-eyebrow">Agentic Understanding for Guided Upgrade Recommendations</span>
         <span class="cu-brand-title">Code Understanding</span>
         <span class="cu-brand-sub">Knowledge graph-based analysis for legacy codebases</span>
       </div>
