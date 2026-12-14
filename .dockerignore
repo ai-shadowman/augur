@@ -23,5 +23,10 @@ media
 playbooks
 *.jpg
 *.png
+!ui/static/*.png
+!ui/static/*.jpg
+!ui/static/*.svg
+!ui/static/*.ico
+!ui/static/*.webp
 workflows/examples/code_understanding/docs
 workflows/examples/code_understanding/tests

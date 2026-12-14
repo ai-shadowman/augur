@@ -151,6 +151,46 @@ class LocalAssetLoader(AssetLoader):
 
         return _remove_from_repo_catalog(self.load_catalog_repos() or [], git_repo, git_branch)
 
+    def _local_pricing_overrides_path(self) -> str:
+        override_store = os.getenv("MODEL_PRICING_OVERRIDES_STORE", "").strip()
+        if override_store:
+            return override_store
+        return os.path.join(self.asset_base_uri, "pricing", "model_pricing_overrides.json")
+
+    def load_model_pricing_overrides(self) -> dict:
+        """Loads persisted user model pricing overrides from local disk if present."""
+        overrides_path = self._local_pricing_overrides_path()
+        if not os.path.isfile(overrides_path):
+            return {}
+        try:
+            with open(overrides_path, "r", encoding="utf-8") as overrides_file:
+                overrides_data = json.load(overrides_file)
+            return overrides_data if isinstance(overrides_data, dict) else {}
+        except Exception as error:
+            logging.warning(f"Failed to read local model pricing overrides at {overrides_path}: {error}")
+            return {}
+
+    def _write_local_pricing_overrides(self, payload: dict) -> dict:
+        overrides_path = self._local_pricing_overrides_path()
+        parent_dir = os.path.dirname(overrides_path)
+        if parent_dir:
+            os.makedirs(parent_dir, exist_ok=True)
+        with open(overrides_path, "w", encoding="utf-8") as overrides_file:
+            json.dump(payload, overrides_file, indent=2)
+        return payload
+
+    def save_model_pricing_override(self, model_id: str, entry: dict) -> dict:
+        from utils.model_pricing import mutate_overrides_payload
+
+        updated_overrides = mutate_overrides_payload(self.load_model_pricing_overrides(), model_id, entry)
+        return self._write_local_pricing_overrides(updated_overrides)
+
+    def delete_model_pricing_override(self, model_id: str) -> dict:
+        from utils.model_pricing import mutate_overrides_payload
+
+        updated_overrides = mutate_overrides_payload(self.load_model_pricing_overrides(), model_id, None)
+        return self._write_local_pricing_overrides(updated_overrides)
+
     def num_prompts(self, prompt_prefix: str) -> int:
         """Returns the number of .txt files directly under the prefixed prompts directory."""
         prompt_dir = os.path.join(self._PROMPTS_DIR, prompt_prefix)

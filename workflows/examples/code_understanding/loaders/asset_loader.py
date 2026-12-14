@@ -182,6 +182,18 @@ class AssetLoader(ABC):
         """Removes a repository from the catalog and returns the updated catalog."""
         raise NotImplementedError
 
+    def load_model_pricing_overrides(self) -> dict:
+        """Loads persisted user model pricing overrides from the backing store."""
+        return {}
+
+    def save_model_pricing_override(self, model_id: str, entry: dict) -> dict:
+        """Persists a single model pricing override or custom model to the backing store."""
+        raise NotImplementedError
+
+    def delete_model_pricing_override(self, model_id: str) -> dict:
+        """Removes a persisted model pricing override or custom model from the backing store."""
+        raise NotImplementedError
+
     def purge_repo_records(
         self,
         git_repo: str,

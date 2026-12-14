@@ -121,6 +121,29 @@ def _extract_stat_mean(stat_obj: Any, default: float = 0.0) -> float:
     return default
 
 
+def _extract_stat_total(metric_value: Any, count_hint: int = 0) -> int:
+    """Extract an integer sum/total from a GuideLLM token metric or distribution dict."""
+    if isinstance(metric_value, (int, float)):
+        return max(0, int(round(metric_value)))
+    if isinstance(metric_value, dict):
+        for bucket_name in ("successful", "total", "all"):
+            bucket_stats = metric_value.get(bucket_name)
+            if isinstance(bucket_stats, dict):
+                for sum_key in ("total_sum", "sum", "total"):
+                    if isinstance(bucket_stats.get(sum_key), (int, float)):
+                        return max(0, int(round(bucket_stats[sum_key])))
+                if isinstance(bucket_stats.get("mean"), (int, float)):
+                    sample_count = int(bucket_stats.get("count") or count_hint or 0)
+                    if sample_count > 0:
+                        return max(0, int(round(float(bucket_stats["mean"]) * sample_count)))
+        for sum_key in ("total_sum", "sum"):
+            if isinstance(metric_value.get(sum_key), (int, float)):
+                return max(0, int(round(metric_value[sum_key])))
+        if isinstance(metric_value.get("mean"), (int, float)) and count_hint > 0:
+            return max(0, int(round(float(metric_value["mean"]) * count_hint)))
+    return 0
+
+
 def parse_guidellm_json(data: Any, requested_levels: Optional[Sequence[int]] = None) -> List[Dict[str, Any]]:
     """Parse GuideLLM JSON report payload into normalized per-concurrency level records."""
     if isinstance(data, str):
@@ -230,7 +253,20 @@ def parse_guidellm_json(data: Any, requested_levels: Optional[Sequence[int]] = N
         if successful == 0 and failed == 0 and (rps > 0 or out_tps > 0):
             successful = 1
 
-        parsed_levels.append({
+        prompt_token_total = _extract_stat_total(
+            metrics.get("prompt_token_count")
+            or metrics.get("prompt_tokens")
+            or metrics.get("input_tokens"),
+            count_hint=successful,
+        )
+        output_token_total = _extract_stat_total(
+            metrics.get("output_token_count")
+            or metrics.get("output_tokens")
+            or metrics.get("completion_tokens"),
+            count_hint=successful,
+        )
+
+        level_record: Dict[str, Any] = {
             "concurrency": concurrency,
             "requests_per_second": round(rps, 3),
             "output_tokens_per_second": round(out_tps, 3),
@@ -241,7 +277,12 @@ def parse_guidellm_json(data: Any, requested_levels: Optional[Sequence[int]] = N
             "successful_requests": successful,
             "failed_requests": failed,
             "error_rate": round(error_rate, 4),
-        })
+        }
+        if prompt_token_total > 0:
+            level_record["prompt_tokens"] = prompt_token_total
+        if output_token_total > 0:
+            level_record["output_tokens"] = output_token_total
+        parsed_levels.append(level_record)
 
     parsed_levels.sort(key=lambda item: item["concurrency"])
     return parsed_levels
@@ -558,35 +599,38 @@ async def _run_async_probe_level(
     await asyncio.gather(*[_worker() for _ in range(total_to_send)])
     wall_time = max(1e-6, time.perf_counter() - level_start)
 
-    ok_results = [r for r in results if r.get("ok")]
-    failed_count = len(results) - len(ok_results)
-    successful_count = len(ok_results)
+    successful_results = [probe_result for probe_result in results if probe_result.get("ok")]
+    failed_count = len(results) - len(successful_results)
+    successful_count = len(successful_results)
     total_count = len(results)
     error_rate = (failed_count / total_count) if total_count > 0 else 1.0
 
-    total_out_tokens = sum(int(r.get("completion_tokens", 0)) for r in ok_results)
-    total_all_tokens = total_out_tokens + sum(int(r.get("prompt_tokens", 0)) for r in ok_results)
+    total_prompt_tokens = sum(int(probe_result.get("prompt_tokens", 0)) for probe_result in successful_results)
+    total_output_tokens = sum(int(probe_result.get("completion_tokens", 0)) for probe_result in successful_results)
+    total_all_tokens = total_output_tokens + total_prompt_tokens
     mean_latency = (
-        sum(float(r.get("elapsed", 0.0)) for r in ok_results) / successful_count
+        sum(float(probe_result.get("elapsed", 0.0)) for probe_result in successful_results) / successful_count
         if successful_count > 0
         else 0.0
     )
 
-    rps = successful_count / wall_time if successful_count > 0 else 0.0
-    out_tps = total_out_tokens / wall_time if successful_count > 0 else 0.0
-    tot_tps = total_all_tokens / wall_time if successful_count > 0 else 0.0
+    requests_per_sec = successful_count / wall_time if successful_count > 0 else 0.0
+    output_tokens_per_sec = total_output_tokens / wall_time if successful_count > 0 else 0.0
+    total_tokens_per_sec = total_all_tokens / wall_time if successful_count > 0 else 0.0
 
     return {
         "concurrency": concurrency,
-        "requests_per_second": round(rps, 3),
-        "output_tokens_per_second": round(out_tps, 3),
-        "tokens_per_second": round(tot_tps, 3),
+        "requests_per_second": round(requests_per_sec, 3),
+        "output_tokens_per_second": round(output_tokens_per_sec, 3),
+        "tokens_per_second": round(total_tokens_per_sec, 3),
         "latency_mean_s": round(mean_latency, 4),
         "ttft_ms": 0.0,
         "itl_ms": 0.0,
         "successful_requests": successful_count,
         "failed_requests": failed_count,
         "error_rate": round(error_rate, 4),
+        "prompt_tokens": total_prompt_tokens,
+        "output_tokens": total_output_tokens,
     }
 
 
@@ -648,22 +692,31 @@ def extract_benchmark_metadata(result: Dict[str, Any]) -> Dict[str, Any]:
     """Extract serializable benchmark result fields for storage in DurationTracker step metadata."""
     if not isinstance(result, dict):
         return {}
-    meta: Dict[str, Any] = {
+    metadata: Dict[str, Any] = {
         "best_concurrency": result.get("best_concurrency"),
         "runner": result.get("runner"),
         "skipped": bool(result.get("skipped", False)),
     }
     if result.get("api_base"):
-        meta["api_base"] = result.get("api_base")
+        metadata["api_base"] = result.get("api_base")
     if result.get("model"):
-        meta["model"] = result.get("model")
+        metadata["model"] = result.get("model")
     if result.get("reason"):
-        meta["reason"] = result.get("reason")
+        metadata["reason"] = result.get("reason")
     if "levels" in result and isinstance(result.get("levels"), list):
-        meta["levels"] = result.get("levels")
+        metadata["levels"] = result.get("levels")
     if result.get("duration_seconds") is not None:
-        meta["duration_seconds"] = float(result.get("duration_seconds") or 0.0)
-    return meta
+        metadata["duration_seconds"] = float(result.get("duration_seconds") or 0.0)
+    for token_field in (
+        "prompt_tokens_per_request",
+        "output_tokens_per_request",
+        "total_requests",
+        "total_prompt_tokens",
+        "total_output_tokens",
+    ):
+        if result.get(token_field) is not None:
+            metadata[token_field] = int(result[token_field])
+    return metadata
 
 
 def apply_best_concurrency(best_concurrency: int) -> int:
@@ -870,14 +923,34 @@ def run_guidellm_benchmark(
         default_concurrency=fallback_concurrency,
     )
 
+    normalized_levels: List[Dict[str, Any]] = []
+    for level_entry in level_metrics:
+        level_copy = dict(level_entry)
+        successful_count = int(level_copy.get("successful_requests", 0) or 0)
+        if successful_count > 0:
+            if not level_copy.get("prompt_tokens"):
+                level_copy["prompt_tokens"] = successful_count * resolved_prompt_tokens
+            if not level_copy.get("output_tokens"):
+                level_copy["output_tokens"] = successful_count * resolved_output_tokens
+        normalized_levels.append(level_copy)
+
+    total_requests = sum(int(level_entry.get("successful_requests", 0) or 0) for level_entry in normalized_levels)
+    total_prompt_tokens = sum(int(level_entry.get("prompt_tokens", 0) or 0) for level_entry in normalized_levels)
+    total_output_tokens = sum(int(level_entry.get("output_tokens", 0) or 0) for level_entry in normalized_levels)
+
     result = {
         "best_concurrency": best_concurrency,
         "api_base": endpoint["api_base"],
         "model": endpoint["model"],
         "runner": runner_used,
         "skipped": False,
-        "levels": level_metrics,
+        "levels": normalized_levels,
         "duration_seconds": total_duration,
+        "prompt_tokens_per_request": resolved_prompt_tokens,
+        "output_tokens_per_request": resolved_output_tokens,
+        "total_requests": total_requests,
+        "total_prompt_tokens": total_prompt_tokens,
+        "total_output_tokens": total_output_tokens,
     }
 
     summary_text = format_benchmark_summary(result)

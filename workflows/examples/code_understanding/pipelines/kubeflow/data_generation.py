@@ -104,6 +104,18 @@ def benchmark_llm_op(
         except Exception as e:
             logging.debug(f"Failed to print duration summary in benchmark_llm_op: {e}")
 
+    try:
+        from utils.token_tracker import TokenCostTracker, extract_benchmark_tokens
+        token_tracker = TokenCostTracker.reset_instance()
+        token_tracker.git_slug = git_slug
+        token_tracker.git_repo = git_repo
+        if extract_benchmark_tokens(result, token_tracker):
+            token_tracker.upload_to_mlflow(git_slug=git_slug, stage="Pre-Pipeline", multi_repo=multi_repo)
+            token_tracker.upload_to_mlflow(git_slug=git_slug, stage="Data Generation", multi_repo=multi_repo)
+            logging.info("\n" + token_tracker.format_summary())
+    except Exception as error:
+        logging.debug(f"Failed to upload benchmark tokens to MLflow in benchmark_llm_op: {error}")
+
     logging.info(f"GuideLLM benchmark selected best_concurrency={best_concurrency}")
     return best_concurrency
 
@@ -169,13 +181,24 @@ def prepare_environment_op(git_repo: str,
                 logging.debug(f"Failed to upload durations to MLflow in prepare_environment_op: {e}")
 
         try:
-            from utils.token_tracker import TokenCostTracker
+            from utils.token_tracker import TokenCostTracker, extract_benchmark_tokens
             TokenCostTracker.reset_instance()
             token_tracker = TokenCostTracker.get_instance()
+            token_tracker.git_slug = git_slug
+            token_tracker.git_repo = git_repo
+            try:
+                token_tracker.download_from_mlflow(
+                    git_slug=git_slug,
+                    current_stage="Data Generation",
+                    only_current_run=False,
+                )
+            except Exception as error:
+                logging.debug(f"Prior benchmark token download skipped in prepare_environment_op: {error}")
+            extract_benchmark_tokens([tmp_source], token_tracker)
             token_tracker.save_to_file(os.path.join(tmp_source, "tokens.json"))
             token_tracker.upload_to_mlflow(git_slug=git_slug, stage="Data Generation")
-        except Exception as e:
-            logging.debug(f"TokenCostTracker handling in prepare_environment_op: {e}")
+        except Exception as error:
+            logging.debug(f"TokenCostTracker handling in prepare_environment_op: {error}")
 
         try:
             from utils.code_metrics_tracker import CodeMetricsTracker
@@ -277,16 +300,28 @@ def generate_code_and_meta_op(
 
         token_tracker = None
         try:
-            from utils.token_tracker import TokenCostTracker
+            from utils.token_tracker import TokenCostTracker, extract_benchmark_tokens
             TokenCostTracker.reset_instance()
             token_tracker = TokenCostTracker.get_instance()
+            token_tracker.git_slug = git_slug
+            token_tracker.git_repo = git_repo
             token_tracker.enable_litellm_callbacks(category="Data Generation")
             token_tracker.enable_openai_tracking(category="Data Generation")
+            try:
+                token_tracker.download_from_mlflow(
+                    git_slug=git_slug,
+                    multi_repo=multi_repo,
+                    current_stage="Data Generation",
+                    only_current_run=False,
+                )
+            except Exception as error:
+                logging.debug(f"MLflow download tokens skipped in generate_code_and_meta_op: {error}")
             tokens_file = os.path.join(tmp_source, "tokens.json")
             if os.path.exists(tokens_file):
                 token_tracker.merge(TokenCostTracker.load_from_file(tokens_file))
-        except Exception as e:
-            logging.debug(f"TokenCostTracker handling in generate_code_and_meta_op: {e}")
+            extract_benchmark_tokens([tmp_source, tmp_target], token_tracker)
+        except Exception as error:
+            logging.debug(f"TokenCostTracker handling in generate_code_and_meta_op: {error}")
 
         code_tracker = None
         try:
