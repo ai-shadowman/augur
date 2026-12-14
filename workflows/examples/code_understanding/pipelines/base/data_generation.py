@@ -262,14 +262,16 @@ def get_parsed_code_metadata(df, language, config=False):
 
     try:
 
-        # Per-request LLM timeout (seconds), LiteLLM retry count, and concurrent request limit
+        # Per-request LLM timeout (seconds), LiteLLM retry count, concurrent request limit, and optional output token cap
         llm_timeout = float(os.getenv("SDG_LLM_TIMEOUT", "600"))
         llm_num_retries = int(os.getenv("SDG_LLM_NUM_RETRIES", "10"))
         llm_max_concurrency = int(os.getenv("SDG_LLM_MAX_CONCURRENCY", "10"))
+        raw_max_tokens = (os.getenv("SDG_LLM_MAX_TOKENS") or "").split("#", 1)[0].strip()
+        llm_max_tokens = val if raw_max_tokens and (val := int(raw_max_tokens)) > 0 else None
 
         logging.info(
             f"Parsing code metadata... (timeout={llm_timeout}s, num_retries={llm_num_retries}, "
-            f"max_concurrency={llm_max_concurrency})"
+            f"max_concurrency={llm_max_concurrency}, max_tokens={llm_max_tokens})"
         )
 
         try:
@@ -297,7 +299,7 @@ def get_parsed_code_metadata(df, language, config=False):
             with open(flow_yaml_path, "r", encoding="utf-8") as f:
                 flow_yaml_text = f.read()
             cleaned_yaml_text = re.sub(
-                r"^[ \t]*(?:best_of|top_k)\s*:[^\n]*\n?",
+                r"^[ \t]*(?:best_of|top_k|max_tokens)\s*:[^\n]*\n?",
                 "",
                 flow_yaml_text,
                 flags=re.MULTILINE,
@@ -308,17 +310,19 @@ def get_parsed_code_metadata(df, language, config=False):
 
         flow = Flow.from_yaml(flow_yaml_path)
 
-        flow.set_model_config(
+        model_config = dict(
             model=f"{os.getenv('GRAPHRAG_LLM_PROVIDER')}/{os.getenv('GRAPHRAG_LLM_ID')}",
             api_base=os.getenv("GRAPHRAG_LLM_API_BASE"),
             api_key=os.getenv("GRAPHRAG_LLM_TOKEN"),
             temperature=0,
             n=1,
-            max_tokens=32_000,
             response_format={"type": "json_object"},
             timeout=llm_timeout,
             num_retries=llm_num_retries,
         )
+        if llm_max_tokens is not None:
+            model_config["max_tokens"] = llm_max_tokens
+        flow.set_model_config(**model_config)
 
         converted_df = None
         try:
