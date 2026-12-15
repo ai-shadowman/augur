@@ -254,8 +254,13 @@ class AnalysisPipeline:
                         current_stage="Analysis",
                         only_current_run=False,
                     )
-                except Exception as e:
-                    logging.debug(f"Failed to download tokens from MLflow in analysis: {e}")
+                except Exception as error:
+                    logging.debug(f"Failed to download tokens from MLflow in analysis: {error}")
+                try:
+                    from utils.token_tracker import extract_benchmark_tokens
+                    extract_benchmark_tokens(candidate_dirs, analyzer.token_tracker)
+                except Exception as error:
+                    logging.debug(f"Benchmark token extraction in analysis: {error}")
         except Exception as e:
             logging.debug(f"TokenCostTracker handling in analysis: {e}")
 
@@ -448,7 +453,12 @@ class AnalysisPipeline:
         try:
             try:
                 from utils.token_tracker import TokenCostTracker
-                req_token_tracker = TokenCostTracker(git_slug=git_slug, git_repo=git_repo)
+                req_token_tracker = TokenCostTracker(
+                    git_slug=git_slug,
+                    git_repo=git_repo,
+                    namespace=namespace,
+                    workspace=workspace,
+                )
             except Exception:
                 req_token_tracker = None
 
@@ -479,8 +489,8 @@ class AnalysisPipeline:
             except Exception:
                 dur_tracker = None
 
-            cm = dur_tracker.measure(stage="Analysis", step="Adhoc Query") if dur_tracker else nullcontext()
-            with cm:
+            duration_context = dur_tracker.measure(stage="Analysis", step="Adhoc Query") if dur_tracker else nullcontext()
+            with duration_context:
                 result = asyncio.run(analyzer.query_with_llm(
                     question + postamble,
                     retry_count=retry_count,

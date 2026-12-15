@@ -116,6 +116,15 @@ class DefaultAssetLoader(AssetLoader):
     def delete_repo(self, git_repo: str, git_branch: str = "main") -> list:
         return self._loader.delete_repo(git_repo, git_branch)
 
+    def load_model_pricing_overrides(self) -> dict:
+        return self._loader.load_model_pricing_overrides()
+
+    def save_model_pricing_override(self, model_id: str, entry: dict) -> dict:
+        return self._loader.save_model_pricing_override(model_id, entry)
+
+    def delete_model_pricing_override(self, model_id: str) -> dict:
+        return self._loader.delete_model_pricing_override(model_id)
+
     def purge_repo_records(
         self,
         git_repo: str,

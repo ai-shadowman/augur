@@ -15,9 +15,10 @@ def _ensure_mlflow_imported():
         try:
             import mlflow as _mlflow
             try:
-                import mlflow.version as _mlflow_version
-                if not hasattr(_mlflow, "version"):
-                    _mlflow.version = _mlflow_version
+                if getattr(_mlflow, "__spec__", None) is not None or "mlflow.version" in sys.modules:
+                    import mlflow.version as _mlflow_version
+                    if not hasattr(_mlflow, "version"):
+                        _mlflow.version = _mlflow_version
             except ModuleNotFoundError:
                 pass
             from mlflow.tracking import MlflowClient as _MlflowClient
@@ -55,6 +56,7 @@ from utils.request_timing import timing_span, timed, timing_enabled
 from utils.artifact_measurement import measure_payload, upload_identity
 
 _REPO_CATALOG_LOCK = threading.Lock()
+_PRICING_CATALOG_LOCK = threading.Lock()
 
 
 def _repo_identity(entry: dict) -> tuple[str, str]:
@@ -413,12 +415,16 @@ class MlFlowAssetLoader(AssetLoader):
                     content = json.load(f) if uri.endswith(".json") else f.read()
                 merged = content if merged is None else merge_json_enrichment(merged, content)
                 latest_path = path
-            except Exception:
-                logging.info(
-                    "_download_and_merge_enrichments: skipping URI %s: %s",
-                    uri,
-                    traceback.format_exc(),
-                )
+            except Exception as error:
+                error_message = str(error)
+                if "RESOURCE_DOES_NOT_EXIST" in error_message or "404" in error_message:
+                    logging.debug("_download_and_merge_enrichments: optional URI not found %s", uri)
+                else:
+                    logging.info(
+                        "_download_and_merge_enrichments: skipping URI %s: %s",
+                        uri,
+                        traceback.format_exc(),
+                    )
 
         if latest_path and merged is not None and len(uris) > 1:
             with open(latest_path, "w") as f:
@@ -865,6 +871,38 @@ class MlFlowAssetLoader(AssetLoader):
             remaining = _remove_from_repo_catalog(base, git_repo, git_branch)
             self.register_enrichments(enrichment_files={"repos/repo_list.json": remaining})
             return remaining
+
+    def load_model_pricing_overrides(self) -> dict:
+        """Downloads persisted user model pricing overrides from MLflow global enrichments."""
+        from utils.model_pricing import PRICING_OVERRIDES_REL_PATH
+
+        enrichment_path = f"{self.RESULTS_PATH_PREFIX_ENRICHMENTS}/.assets/{PRICING_OVERRIDES_REL_PATH}"
+        overrides_data = self.download(
+            enrichment_path,
+            experiment_name=self.RESULT_DIRECTORY_ASSET_EXPERIMENT,
+            asset_tags={"category": "enrichments", "git_slug": None},
+        )
+        return overrides_data if isinstance(overrides_data, dict) else {}
+
+    def save_model_pricing_override(self, model_id: str, entry: dict) -> dict:
+        """Persists a model pricing override or custom model to MLflow global enrichments."""
+        from utils.model_pricing import PRICING_OVERRIDES_REL_PATH, mutate_overrides_payload
+
+        with _PRICING_CATALOG_LOCK:
+            current_overrides = self.load_model_pricing_overrides()
+            updated_overrides = mutate_overrides_payload(current_overrides, model_id, entry)
+            self.register_enrichments(enrichment_files={PRICING_OVERRIDES_REL_PATH: updated_overrides})
+            return updated_overrides
+
+    def delete_model_pricing_override(self, model_id: str) -> dict:
+        """Removes a model pricing override or custom model from MLflow global enrichments."""
+        from utils.model_pricing import PRICING_OVERRIDES_REL_PATH, mutate_overrides_payload
+
+        with _PRICING_CATALOG_LOCK:
+            current_overrides = self.load_model_pricing_overrides()
+            updated_overrides = mutate_overrides_payload(current_overrides, model_id, None)
+            self.register_enrichments(enrichment_files={PRICING_OVERRIDES_REL_PATH: updated_overrides})
+            return updated_overrides
 
     def _resolve_purge_experiments(self, client) -> tuple[list[str], str | None]:
         from utils.pipeline_utils import resolve_mlflow_prefix

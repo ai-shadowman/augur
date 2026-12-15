@@ -48,6 +48,9 @@ To prevent external network access at runtime, the `cl100k_base.tiktoken` file i
 For complete build instructions and hashing details, see:
 👉 **[resources/images/README.md](resources/images/README.md#offline--disconnected-support-tiktoken-cache)**
 
+### Offline Model Token Pricing Catalog & Live Overrides
+To avoid external pricing lookups at runtime while providing accurate per-model cost estimates across commercial, open-weight/vLLM, and embedding models, AUGUR bakes a curated pricing catalog directly into [`workflows/examples/code_understanding/assets/pricing/model_pricing.json`](workflows/examples/code_understanding/assets/pricing/model_pricing.json) (resolved by [`utils/model_pricing.py`](workflows/examples/code_understanding/utils/model_pricing.py)). Operators can add custom air-gapped models or override rates offline via the **Model Pricing** tab in the Console UI (`/api/v2/model-pricing`, persisted to MLflow global enrichments or local disk), `MODEL_PRICING_FILE`, or `MODEL_PRICING_OVERRIDES`.
+
 ## Quickstart & Usage
 
 ### Running Locally
@@ -111,7 +114,7 @@ For full architecture, build, and deployment options, see 👉 **[README_CONSOLE
 - 👉 **[.augurconfig/README.md](.augurconfig/README.md)**: Host-managed `.augurconfig/` setup, `repo_list.json` format, path overrides (`GIT_REPO_LIST` / `PIPELINE_GIT_REPO_LIST`), and Secret delivery (`GIT_REPO_LIST_CONTENTS`).
 - 👉 **[README_CONSOLE.md](README_CONSOLE.md)**: Code Understanding Console UI & OpenShift Console Plugin overview, build targets, and deployment guide.
 - 👉 **[README_TRACING.md](README_TRACING.md)**: Distributed tracing setup (required OpenShift operators, `make deploy-otel`, and querying traces by `kfp.run_id` in OpenShift **Observe → Traces** and **MLflow**).
-- 👉 **[GUILDLLM_README.MD](GUILDLLM_README.MD)**: GuideLLM dynamic concurrency benchmarking (`make benchmark-llm` standalone OpenShift job and `benchmark_llm_op` pre-pipeline auto-tuning).
+- 👉 **[GUILDLLM_README.MD](GUILDLLM_README.MD)**: GuideLLM dynamic concurrency benchmarking (`make benchmark-llm` standalone OpenShift job and `benchmark_llm_op` pre-pipeline auto-tuning) and Stage 1/2 LLM tuning settings (`SDG_LLM_*`, `GRAPHRAG_CONCURRENT_REQUESTS`).
 - 👉 **[README_CODE_METRICS.md](README_CODE_METRICS.md)**: Detailed guide for `CodeMetricsTracker` (files, lines of code, comments, blanks).
 - 👉 **[README_METRICS.md](README_METRICS.md)**: Telemetry architecture for LLM token usage, duration latency tracking, and metric extensibility.
 - 👉 **[resources/images/README.md](resources/images/README.md)**: Container image build process and disconnected/air-gapped registry mirroring.

@@ -44,7 +44,10 @@ class TestMetadataChatParameters(unittest.TestCase):
                     writer.writeheader()
                     writer.writerows(self.records)
 
+        self.captured_parameters = []
+
         def chat_completion(**kwargs):
+            self.captured_parameters.append(dict(kwargs))
             # Reproduce the SDK rejection observed in the production logs.
             for unsupported in ("best_of", "top_k"):
                 if unsupported in kwargs:
@@ -78,7 +81,7 @@ class TestMetadataChatParameters(unittest.TestCase):
 
         class AssetLoader:
             def download_dir(self, asset_dir, download_dir):
-                shutil.copytree(BASE_DIR / "assets" / asset_dir, download_dir)
+                shutil.copytree(BASE_DIR / "assets" / asset_dir, download_dir, dirs_exist_ok=True)
 
         modules.update({
             "datasets": types.SimpleNamespace(Dataset=types.SimpleNamespace(
@@ -97,6 +100,7 @@ class TestMetadataChatParameters(unittest.TestCase):
             "GRAPHRAG_LLM_API_BASE": "https://openrouter.ai/api/v1/",
             "GRAPHRAG_LLM_TOKEN": "test-token",
         }))
+        os.environ.pop("SDG_LLM_MAX_TOKENS", None)
         self.frame = DataFrame([{"code": "class Train {}", "file_path": "Train.java"}])
 
     def assert_metadata_extracted(self, config):
@@ -107,12 +111,52 @@ class TestMetadataChatParameters(unittest.TestCase):
             "purpose": "Manage train schedules", "classes": ["Train"],
         })
         self.assertEqual(len(list(self.root.glob("data_java_*.csv"))), 1)
+        self.assertEqual(len(self.captured_parameters), 1)
+        self.assertNotIn("max_tokens", self.captured_parameters[0])
 
     def test_java_source_metadata_reaches_chat_client_without_unsupported_parameter(self):
         self.assert_metadata_extracted(config=False)
 
     def test_java_config_metadata_reaches_chat_client_without_unsupported_parameter(self):
         self.assert_metadata_extracted(config=True)
+
+    def test_stale_mlflow_flow_yaml_max_tokens_is_stripped(self):
+        class StaleMlflowAssetLoader:
+            def download_dir(self, asset_dir, download_dir):
+                shutil.copytree(BASE_DIR / "assets" / asset_dir, download_dir)
+                flow_yaml = Path(download_dir) / "flow.yaml"
+                text = flow_yaml.read_text(encoding="utf-8").replace(
+                    "      n: 1\n",
+                    "      max_tokens: 64000\n      top_k: 1\n      n: 1\n",
+                )
+                flow_yaml.write_text(text, encoding="utf-8")
+
+        with patch.dict(sys.modules, {
+            "loaders.default_asset_loader": types.SimpleNamespace(
+                DefaultAssetLoader=StaleMlflowAssetLoader
+            ),
+        }):
+            self.assert_metadata_extracted(config=False)
+
+    def test_blank_or_non_positive_sdg_llm_max_tokens_omits_max_tokens(self):
+        for raw_value in ("   ", "0", "-1", "# inline comment only"):
+            with self.subTest(raw_value=raw_value), patch.dict(os.environ, {"SDG_LLM_MAX_TOKENS": raw_value}):
+                self.captured_parameters.clear()
+                for csv_file in self.root.glob("data_java_*.csv"):
+                    csv_file.unlink()
+                self.assert_metadata_extracted(config=False)
+
+    def test_sdg_llm_max_tokens_passes_integer_override_when_set(self):
+        for raw_value in (" 8192 ", "8192 # Max output tokens per file"):
+            with self.subTest(raw_value=raw_value), patch.dict(os.environ, {"SDG_LLM_MAX_TOKENS": raw_value}):
+                self.captured_parameters.clear()
+                result = get_parsed_code_metadata(self.frame, language="java", config=False)
+
+                self.assertEqual(json.loads(result.records[0]["extracted_data"]), {
+                    "purpose": "Manage train schedules", "classes": ["Train"],
+                })
+                self.assertEqual(len(self.captured_parameters), 1)
+                self.assertEqual(self.captured_parameters[0].get("max_tokens"), 8192)
 
 
 if __name__ == "__main__":
