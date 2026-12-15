@@ -562,8 +562,8 @@ class TokenCostTracker:
 
     def merge(self, other: "TokenCostTracker", current_stage: Optional[str] = None):
         """Merges metrics from another TokenCostTracker instance into this one.
-        If current_stage is 'Analysis', records belonging to Analysis (e.g. GraphRAG Local Search,
-        GraphRAG Chat) are strictly omitted so previous runs do not compound or duplicate."""
+        If current_stage is 'Analysis', search, chat and query embedding records are omitted
+        so previous runs do not compound or duplicate."""
         if not other or not isinstance(other, TokenCostTracker):
             return
 

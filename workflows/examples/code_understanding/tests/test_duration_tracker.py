@@ -1215,8 +1215,8 @@ class TestDurationTracker(unittest.TestCase):
             mock_dsl = MagicMock()
             mock_dsl.component = lambda **kwargs: (lambda fn: fn)
             mock_dsl.pipeline = lambda **kwargs: (lambda fn: fn)
-            mock_dsl.Input = MagicMock
-            mock_dsl.Output = MagicMock
+            mock_dsl.Input = MagicMock()
+            mock_dsl.Output = MagicMock()
             mock_dsl.Dataset = MagicMock
             mock_kfp.dsl = mock_dsl
 

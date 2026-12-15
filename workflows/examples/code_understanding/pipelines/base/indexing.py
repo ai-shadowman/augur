@@ -27,11 +27,16 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
     from pipelines.graphrag import run_graphrag
     from utils.pipeline_utils import sanitize_slug
     from utils.prompt_utils import resolve_repository_arguments
+    from utils.repo_catalog import SCAN_MODE
 
     nest_asyncio.apply()
 
+    git_branch = (git_branch or os.getenv("GIT_BRANCH", "")).strip() or "main"
+    focal_slug = (
+        generate_git_slug(git_repo, git_branch)
+        if multi_repo and scan_mode == SCAN_MODE and git_repo else None
+    )
     git_repo = "" if multi_repo else git_repo or os.getenv("GIT_REPO", "")
-    git_branch = git_branch or os.getenv("GIT_BRANCH", "main")
     git_repos = resolve_repository_arguments(
         git_repo=git_repo, git_branch=git_branch, git_repos=git_repos, use_run_repos=multi_repo)
     clean_project_slug = sanitize_slug(project_slug)
@@ -228,7 +233,6 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                 per_repository_env = None
                 if scan_mode:
                     from provenance.pipeline import PER_REPOSITORY_ENV
-                    from utils.repo_catalog import SCAN_MODE
                     if scan_mode == SCAN_MODE:
                         per_repository_env = PER_REPOSITORY_ENV
                         os.environ[per_repository_env] = "1"
@@ -315,6 +319,27 @@ def generate_graphrag_index(codebase_path: str, graphrag_source_path: str,
                                          tags={"git_slug": str(git_slug or "multi-repo"),
                                                "category": "indexing",
                                                "multi_repo": str(multi_repo), **scan_tags})
+
+        if focal_slug:
+            loader = DefaultAssetLoader()
+            focal_artifact_path = DefaultAssetLoader.get_log_results_artifact_path(
+                DefaultAssetLoader.RESULTS_PATH_PREFIX_REPO_DATASETS,
+                git_slug=focal_slug,
+                multi_repo=False,
+            )
+            # Local logging leaves directories in place; queries read from the asset store.
+            if os.getenv("ASSET_LOADER") != "mlflow":
+                base_dir = getattr(loader._loader, "asset_base_uri", None)
+                if isinstance(base_dir, (str, os.PathLike)):
+                    for local_artifact_path in (artifact_path, focal_artifact_path):
+                        local_path = os.path.join(base_dir, local_artifact_path)
+                        if os.path.exists(local_path):
+                            shutil.rmtree(local_path)
+                        shutil.copytree(f"{graphrag_source_path}/output", local_path)
+            loader.log_results(
+                f"{graphrag_source_path}/output", artifact_path=focal_artifact_path,
+                tags={"git_slug": focal_slug, "category": "indexing", "multi_repo": "False", **scan_tags},
+            )
 
         status = "success"
 
@@ -581,16 +606,17 @@ class IndexingPipeline:
             from utils.repo_catalog import SCAN_MODE, prepare_context_codebase
 
             if scan_mode == SCAN_MODE:
+                git_branch = (git_branch or "").strip() or "main"
                 # A sibling of parent_target_path, never inside it, so a plain multi-repo index cannot pick it up.
                 codebase_path = f"{os.path.normpath(parent_target_path)}-{SCAN_MODE}"
-                prepare_context_codebase(git_repo, git_branch or "main", git_repos,
+                prepare_context_codebase(git_repo, git_branch, git_repos,
                                          parent_target_path, codebase_path)
 
         result = self.run(
             codebase_path=codebase_path,
             graphrag_source_path=graphrag_source_path,
-            git_repo="",
-            git_branch="",
+            git_repo=git_repo,
+            git_branch=git_branch,
             multi_repo=True,
             project_slug=resolved_slug,
             scan_mode=scan_mode,

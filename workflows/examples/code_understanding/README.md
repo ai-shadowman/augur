@@ -53,33 +53,62 @@ integration. Enabling the previously skipped sections increases the number of
 LLM queries for multi-repository reports from three to twelve and supplies more
 context to later queries.
 
+### Single repository with context
+
 The single repository with context mode (`scripts/run_pipelines.sh --single-repo-with-context`,
-or `make run-pipelines ARGS="--single-repo-with-context"`) runs the
-multi-repository scan, then a deep scan of the focal repository selected by
-`GIT_REPO` and `GIT_BRANCH`, which must match an entry in the configured
-repository list. When run through host Make targets (`make install`,
+or `make run-pipelines ARGS="--single-repo-with-context"`) generates metadata for
+all listed repositories and builds **one shared GraphRAG index**. Both the
+multi-repository overview report and the focal migration report query this
+index. `GIT_REPO` and `GIT_BRANCH` select the focal repository and must match an
+entry in the configured repository list. All supporting repositories' generated
+source and metadata are indexed alongside the focal repository's data.
+
+When run through host Make targets (`make install`,
 `make apply-secrets`/`make update-secrets`, `make run-pipelines`), the list is
 read from `.augurconfig/repo_list.json` (or an explicit `GIT_REPO_LIST` /
 `PIPELINE_GIT_REPO_LIST` path) and synced into the `code-understanding-env`
 Secret as `GIT_REPO_LIST_CONTENTS` without rebuilding container images (see
-[.augurconfig/README.md](../../../.augurconfig/README.md)). Neither direct `scripts/run_pipelines.sh` calls nor local Python runs read
-`GIT_REPO_LIST` file paths automatically: direct
-`scripts/run_pipelines.sh --single-repo-with-context` invocations and KFP
-`single_repo_with_context` components require `GIT_REPO_LIST_CONTENTS` (with no
-asset-loader fallback), whereas local non-KFP Python runs read
-`GIT_REPO_LIST_CONTENTS` when set and fall back to the asset loader otherwise. Before the deep scan, each import in the focal repository that a
-sibling repository provides is annotated with that repository's URL, slug,
-purpose and runtime. Only imports are resolved; declared build dependencies,
-such as `pom.xml` entries, are not. Results for the focal repository are stored
-on the single-repository paths, so this run and a plain single-repository run of
-the same repository replace each other's results. The catalog of all listed
-repositories, `repo_catalog.json`, is logged with the multi-repository metadata.
+[.augurconfig/README.md](../../../.augurconfig/README.md)). Direct scripts and
+local Python runs do not read `GIT_REPO_LIST` file paths automatically. The
+submission script requires `GIT_REPO_LIST_CONTENTS`; the KFP and local context
+pipeline functions accept explicit `runnable_repos` JSON, falling back to
+`GIT_REPO_LIST_CONTENTS` when it is empty. There is no bundled-list fallback.
+
+Before indexing, a catalog is built from generated metadata and provenance,
+without additional model calls. A separate copy retains all listed repositories;
+only the focal repository's imports receive sibling URL, slug, purpose, and
+runtime annotations. Exact or separator-bounded package matches are resolved,
+preferring the longest prefix and focal ownership on ties. This resolver does
+not match declared build dependencies such as `pom.xml` entries, although their
+generated evidence remains available in the shared index. Context extraction
+rules represent resolved imports as sibling-qualified modules linked through
+`CROSS_REPO_IMPORTS`, and provenance grounds repository ownership separately.
+
+The focal report uses the usual single-repository artifact path and can replace
+the report from a plain single-repository run of the same repository. The shared
+index and overview use multi-repository project paths. The same index is also
+published under the focal repository's dataset path for subsequent focal queries.
+`repo_catalog.json` is
+logged with the multi-repository metadata and excluded from GraphRAG input.
+Context mode requires a full scan; `--analysis-only` is rejected.
+
+Because this is a multi-repository index, the current indexing pipeline skips
+GraphRAG evaluation. The focal query path receives the already-built combined
+index, so ad-hoc focal queries use the same sibling context as the focal report.
+For local notebook multi-repository reports, set `GIT_REPO_LIST_CONTENTS`; the
+analysis notebook passes this list explicitly, including with MLflow without a
+KFP run ID.
 
 Report prompts distinguish repository ownership from scan coverage. External context
-repositories are not excluded repositories; a focal report uses their derived context
-without claiming a complete detailed assessment of every sibling. Findings and migration
+repositories are scanned and indexed; a focal report considers their effects on
+the focal repository, including messaging, API contracts, shared dependencies,
+databases, runtime, build, and deployment settings, even without a direct import.
+When the indexed evidence shows no effect, the report is instructed to state that.
+Findings and migration
 actions retain the owning repository URL/slug. Exclusion claims require explicit scan
 metadata at the repository or path scope; missing retrieved evidence is a coverage gap.
+
+### Evidence and output compatibility
 
 Exact target versions, CVEs, supported upgrade paths, and support-status claims
 require supplied reference evidence. Without it, the prompts recommend a
@@ -116,6 +145,10 @@ The static assets `analysis/system-prompt/rhel-admin` and
 `ASSET_LOADER=mlflow` must register the updated assets together with the analyzer
 update using their existing asset publication process. No assets are published
 automatically by this change.
+
+Authoritative repository arguments constrain prompts in all three scan modes.
+For `ASSET_LOADER=mlflow`, use `make upload-mlflow-assets` to publish this
+branch's updated GraphRAG, metadata-generation, and analysis prompts together.
 
 ## Repository exclusions with `.augurignore`
 

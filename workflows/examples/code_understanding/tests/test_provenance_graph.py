@@ -164,6 +164,101 @@ class TestGroundModules(unittest.TestCase):
         self.assertEqual(report.merged, [])
 
 
+class TestScopedModules(unittest.TestCase):
+    def test_relative_imports_without_units_require_an_unambiguous_repository(self):
+        indexed = Corpus(files=[
+            CorpusFile(path=path, git_repo=f"https://example.com/{slug}",
+                       git_slug=slug, multi_repo=True)
+            for slug in ("org-a-main", "org-b-main")
+            for path in ("celery/worker/heartbeat.py", "celery/worker/state.py")
+        ])
+        for title, expected in ((".STATE", ".STATE"),
+                                ("ORG-A-MAIN::.STATE", "ORG-A-MAIN::CELERY/WORKER/STATE.PY")):
+            with self.subTest(title=title):
+                _, edges = graph.ground_modules(
+                    indexed, entity_frame([(title, "MODULE", "State.")]),
+                    edge_frame([("CALLER", title, "IMPORTS", 1.0)]), GroundingReport(),
+                )
+                self.assertEqual(list(edges["target"]), [expected])
+
+    def test_relative_imports_keep_the_producing_repository_and_rewrite_edges(self):
+        import pandas as pd
+
+        for relative in (".STATE", "ORG-A-MAIN::.STATE"):
+            with self.subTest(relative=relative):
+                indexed = Corpus(files=[
+                    CorpusFile(path=path, git_repo=f"https://example.com/{slug}",
+                               git_slug=slug, multi_repo=True, document_id=f"{slug}-{i}")
+                    for slug in ("org-a-main", "org-b-main")
+                    for i, path in enumerate(("celery/worker/heartbeat.py", "celery/worker/state.py"))
+                ])
+                frame = entity_frame([(relative, "MODULE", "Worker state.")])
+                frame["text_unit_ids"] = [["u0"]]
+                units = pd.DataFrame([{"id": "u0", "document_ids": ["org-a-main-0"]}])
+                report = GroundingReport()
+                entities, edges = graph.ground_modules(
+                    indexed, frame, edge_frame([("CALLER", relative, "IMPORTS", 1.0)]),
+                    report, units, per_repository=True,
+                )
+                self.assertEqual(list(edges["target"]), ["ORG-A-MAIN::CELERY/WORKER/STATE.PY"])
+                self.assertEqual(list(entities[entities["description"] == "Worker state."]["title"]),
+                                 ["ORG-A-MAIN::CELERY/WORKER/STATE.PY"])
+                self.assertEqual(report.ungrounded_modules, [])
+
+    def test_scoped_spellings_merge_without_colliding_on_shared_paths(self):
+        for per_repository, multi_repo in [(True, False), (False, True)]:
+            with self.subTest(per_repository=per_repository, multi_repo=multi_repo):
+                indexed = Corpus(files=[
+                    CorpusFile(path="src/app.py", git_repo=f"https://example.com/{slug}",
+                               git_slug=slug, multi_repo=multi_repo)
+                    for slug in ["org-a-main", "org-b-main"]
+                ])
+                rows = [
+                    ("ORG-A-MAIN::SRC.APP", "MODULE", "First app."),
+                    ("ORG-A-MAIN::SRC/APP.PY", "MODULE", "First app with detail."),
+                    ("ORG-B-MAIN::SRC.APP", "MODULE", "Second app."),
+                    ("ORG-A-MAIN::SRC", "MODULE", "First package."),
+                    ("ORG-B-MAIN::SRC", "MODULE", "Second package."),
+                ]
+                entities, edges, report = graph.ground(
+                    indexed, entity_frame(rows),
+                    edge_frame([("ORG-A-MAIN::SRC.APP", "ORG-B-MAIN::SRC.APP", "imports", 2.0)]),
+                    per_repository=per_repository,
+                )
+                modules = entities[entities["type"] == "MODULE"].set_index("title")
+                self.assertEqual(dict(modules["description"]), {
+                    "ORG-A-MAIN::SRC/APP.PY": "First app with detail.",
+                    "ORG-B-MAIN::SRC/APP.PY": "Second app.",
+                })
+                self.assertEqual(set(entities[entities["type"] == "PACKAGE"]["title"]),
+                                 {"ORG-A-MAIN::SRC", "ORG-B-MAIN::SRC"})
+                dependency = edges[edges["description"] == "imports"]
+                self.assertEqual(list(zip(dependency["source"], dependency["target"])),
+                                 [("ORG-A-MAIN::SRC/APP.PY", "ORG-B-MAIN::SRC/APP.PY")])
+                self.assertEqual(report.ungrounded_modules, [])
+                self.assertNotIn("SRC/APP.PY", report.created)
+                again, _, second = graph.ground(indexed, entities, edges,
+                                                per_repository=per_repository)
+                self.assertEqual(list(again["title"]), list(entities["title"]))
+                self.assertEqual(second.created, [])
+
+    def test_missing_shared_paths_are_created_once_per_slug(self):
+        for per_repository, multi_repo in [(True, False), (False, True)]:
+            with self.subTest(per_repository=per_repository, multi_repo=multi_repo):
+                indexed = Corpus(files=[
+                    CorpusFile(path="pom.xml", git_repo=f"https://example.com/{slug}",
+                               git_slug=slug, multi_repo=multi_repo)
+                    for slug in ["org-a-main", "org-b-main"]
+                ])
+                entities, _, report = graph.ground(
+                    indexed, entity_frame([]), edge_frame(), per_repository=per_repository,
+                )
+                self.assertEqual(list(entities[entities["type"] == "MODULE"]["title"]),
+                                 ["ORG-A-MAIN::POM.XML", "ORG-B-MAIN::POM.XML"])
+                self.assertEqual(report.created[:2],
+                                 ["ORG-A-MAIN::POM.XML", "ORG-B-MAIN::POM.XML"])
+
+
 class TestRelativeImports(unittest.TestCase):
     """The dots the prompt asks the model to keep, resolved after extraction.
 
@@ -715,6 +810,71 @@ class TestGroundRepositoryPerRepository(unittest.TestCase):
         entities, _, _ = graph.ground(indexed, entity_frame(rows), edge_frame(), per_repository=True)
         self.assertEqual(sorted(entities[entities["type"] == "REPOSITORY"]["title"]),
                          ["ORG-TIMETABLE-MAIN", "ORG-TRAIN-MAIN"])
+
+    def test_contradictory_ownership_is_removed_but_dependencies_are_preserved(self):
+        module = "ORG-TIMETABLE-MAIN::TIMETABLE/CLIENT.JAVA"
+        _, relationships, _ = self.ground(
+            [(module, "MODULE", "Client."),
+             ("NOTIFIER/CONSUMER.PY", "MODULE", "Consumer."),
+             ("POM.XML", "MODULE", "Ambiguous owner.")],
+            [(module, "ORG-TRAIN-MAIN", "BELONGS_TO", 10.0),
+             ("ORG-NOTIFIER-MAIN", module, "client belongs_to the notifier repository", 10.0),
+             ("NOTIFIER/CONSUMER.PY", "ORG-TRAIN-MAIN", "BELONGS_TO", 10.0),
+             ("POM.XML", "ORG-TRAIN-MAIN", "BELONGS_TO", 10.0),
+             (module, "ORG-TRAIN-MAIN", "depends on train", 2.0),
+             ("ORG-NOTIFIER-MAIN", module, "imports client", 3.0)],
+        )
+        self.assertEqual(set(zip(relationships["source"], relationships["target"],
+                                 relationships["description"])), {
+            (module, "ORG-TRAIN-MAIN", "depends on train"),
+            ("ORG-NOTIFIER-MAIN", module, "imports client"),
+            ("POM.XML", "ORG-TRAIN-MAIN", "BELONGS_TO"),
+            (module, "ORG-TIMETABLE-MAIN", f"{module} BELONGS_TO the ORG-TIMETABLE-MAIN repository"),
+            ("NOTIFIER/CONSUMER.PY", "ORG-NOTIFIER-MAIN",
+             "NOTIFIER/CONSUMER.PY BELONGS_TO the ORG-NOTIFIER-MAIN repository"),
+        })
+
+    def test_overlapping_repository_urls_match_the_longest_prefix(self):
+        indexed = Corpus(files=[
+            CorpusFile(path="app.py", git_repo=url, git_slug=slug, multi_repo=True)
+            for url, slug in [("https://example.com/org/train", "org-a-main"),
+                              ("https://example.com/org/train-utils", "org-b-main")]
+        ])
+        _, relationships = graph.ground_repository(
+            indexed,
+            entity_frame([("UTILS", "REPOSITORY", "Hosted at https://example.com/org/train-utils/tree/main"),
+                          ("ORG-B-MAIN::APP.PY", "MODULE", "App.")]),
+            edge_frame([("UTILS", "ORG-B-MAIN::APP.PY", "contains", 1.0)]),
+            GroundingReport(), per_repository=True,
+        )
+        self.assertEqual(list(zip(relationships["source"], relationships["target"])),
+                         [("ORG-B-MAIN", "ORG-B-MAIN::APP.PY")])
+
+    def test_repository_aliases_do_not_merge_bad_ownership_into_dependency_edges(self):
+        module = "ORG-TIMETABLE-MAIN::TIMETABLE/CLIENT.JAVA"
+        _, relationships, _ = self.ground(
+            [(module, "MODULE", "Client."), ("UNKNOWN_REPO", "REPOSITORY", "Train.")],
+            [(module, "UNKNOWN_REPO", "BELONGS_TO the repository owning this client", 10.0),
+             (module, "ORG-TRAIN-MAIN", "imports train", 2.0)],
+        )
+        dependencies = relationships[relationships["target"] == "ORG-TRAIN-MAIN"]
+        self.assertEqual(list(dependencies["description"]), ["imports train"])
+        self.assertEqual(list(dependencies["weight"]), [2.0])
+
+    def test_repository_urls_accept_git_suffix_variants_without_prefix_collisions(self):
+        indexed = Corpus(files=[
+            CorpusFile(path="app.py", git_repo=url, git_slug=slug, multi_repo=True)
+            for url, slug in [("https://example.com/org/train", "org-a-main"),
+                              ("https://example.com/org/train-utils.git/", "org-b-main")]
+        ])
+        for description, expected in (
+            ("Hosted at https://example.com/org/train-utils/tree/main", "org-b-main"),
+            ("Hosted at https://example.com/org/train-utils.git.", "org-b-main"),
+            ("Hosted at https://example.com/org/train-extra", "unknown"),
+        ):
+            with self.subTest(description=description):
+                self.assertEqual(graph._repository_slug(
+                    "UTILS", description, {f.git_slug: f for f in indexed.files}, "unknown"), expected)
 
 
 class TestGround(unittest.TestCase):

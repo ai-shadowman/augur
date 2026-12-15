@@ -212,7 +212,9 @@ def single_repo_with_context_pipeline(
             os.environ["PROJECT_WORKSPACE"] = project_workspace
 
         from utils.code_metrics_tracker import CodeMetricsTracker
+        from utils.duration_tracker import DurationTracker
         from utils.repo_catalog import require_focal_in_list
+        from utils.token_tracker import TokenCostTracker
 
         parsed_runnable = json.loads(runnable_repos or "[]") if runnable_repos else []
         env_repos = os.getenv("GIT_REPO_LIST_CONTENTS")
@@ -240,6 +242,8 @@ def single_repo_with_context_pipeline(
         )
 
         CodeMetricsTracker.reset_instance(git_slug=focal_slug, git_repo=git_repo)
+        DurationTracker.reset_instance()
+        TokenCostTracker.reset_instance()
         AnalysisPipeline().run(
             graphrag_source_path=graphrag_source_path,
             git_repo=git_repo,

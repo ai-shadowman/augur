@@ -37,7 +37,7 @@ def require_focal_in_list(git_repo: str, git_branch: str, git_repos: list[dict])
 
     if not (git_repo or "").strip():
         raise ValueError("GIT_REPO must name the focal repository for single-repo-with-context mode")
-    focal = generate_slug_from_repo(git_repo, git_branch)
+    focal = generate_slug_from_repo(git_repo, git_branch or "main")
     listed = [_slug(item) for item in git_repos]
     if focal not in listed:
         raise ValueError(f"Focal repository {focal} is not in the repository list: {', '.join(listed)}")
@@ -209,21 +209,15 @@ def format_annotation(matches: list[dict]) -> str:
         for m in matches)
 
 
-_FLAG = re.compile(r"multi_repo (?:true|false)")
 _IMPORT = "- [import] "
 _COMMENT_END = re.compile(rf"{_CLOSING_DELIMITERS}$")
 
 
-def _annotate_code_file(path: Path, annotations: dict[str, str], single_repo: bool = True) -> None:
-    """Annotate resolved import lines, and with ``single_repo`` force the header's flag to false; every other byte is kept."""
+def _annotate_code_file(path: Path, annotations: dict[str, str]) -> None:
+    """Annotate resolved import lines, preserving every other byte."""
     with open(path, encoding="utf-8", newline="") as handle:
         lines = handle.read().split("\n")
-    if single_repo:
-        header = next((i for i, line in enumerate(lines[:3]) if _HEADER_MARK in line), None)
-        if header is not None and _FLAG.search(lines[header]):
-            lines[header] = _FLAG.sub("multi_repo false", lines[header], count=1)
-        else:
-            logger.warning("No multi_repo flag in the header of %s; left as is", path)
+    changed = False
     start = next((i + 1 for i, line in enumerate(lines) if line.strip() == "Dependencies:"), len(lines))
     for i in range(start, len(lines)):
         if not lines[i].startswith("- ["):
@@ -237,17 +231,14 @@ def _annotate_code_file(path: Path, annotations: dict[str, str], single_repo: bo
                 name = body.removeprefix(_IMPORT)
         if name != body and name in annotations:
             lines[i] = f"{body} {annotations[name]}{lines[i][len(body):]}"
-    with open(path, "w", encoding="utf-8", newline="") as handle:
-        handle.write("\n".join(lines))
+            changed = True
+    if changed:
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write("\n".join(lines))
 
 
-def annotate_focal_repo(source_dir: str, dest_dir: str, catalog: dict, focal_slug: str,
-                        single_repo: bool = True) -> dict:
-    """Copy the focal repository's generated data to ``dest_dir`` with sibling imports annotated.
-
-    With ``single_repo`` the copy is also marked single-repo; without it the headers keep the
-    multi-repo flag data generation wrote, for an index that holds every listed repository.
-    """
+def annotate_focal_repo(source_dir: str, dest_dir: str, catalog: dict, focal_slug: str) -> dict:
+    """Copy the focal repository's generated data with sibling imports annotated, keeping its flags."""
     import shutil
 
     import yaml
@@ -271,17 +262,16 @@ def annotate_focal_repo(source_dir: str, dest_dir: str, catalog: dict, focal_slu
         imports = set(meta.get("imports", []))
         annotations = {name: text for name in imports
                        if (text := format_annotation(resolve_import(name, catalog, focal_slug)))}
-        code_path = meta_path.with_name(meta_path.name.removesuffix("_metadata.txt") + ".txt")
-        if code_path.is_file():
-            _annotate_code_file(code_path, annotations, single_repo)
+        if annotations:
+            code_path = meta_path.with_name(meta_path.name.removesuffix("_metadata.txt") + ".txt")
+            if code_path.is_file():
+                _annotate_code_file(code_path, annotations)
 
-        data = yaml.safe_load(meta_path.read_text(encoding="utf-8"))
-        if single_repo:
-            data["multi_repo"] = False
-        for key, value in data.items():
-            if re.fullmatch(r"imports_\d+", str(key)) and value in annotations:
-                data[key] = f"{value} {annotations[value]}"
-        meta_path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True), encoding="utf-8")
+            data = yaml.safe_load(meta_path.read_text(encoding="utf-8"))
+            for key, value in data.items():
+                if re.fullmatch(r"imports_\d+", str(key)) and value in annotations:
+                    data[key] = f"{value} {annotations[value]}"
+            meta_path.write_text(yaml.dump(data, default_flow_style=False, allow_unicode=True), encoding="utf-8")
 
         counts["files"] += 1
         counts["resolved_imports"] += len(annotations)
@@ -291,9 +281,9 @@ def annotate_focal_repo(source_dir: str, dest_dir: str, catalog: dict, focal_slu
 
 def prepare_context_codebase(git_repo: str, git_branch: str, git_repos: list[dict],
                              parent_target_path: str, dest_dir: str) -> dict:
-    """Save the catalog and copy ``parent_target_path`` to ``dest_dir`` with the focal repository's imports annotated.
+    """Save the catalog and copy listed repositories and root telemetry with focal imports annotated.
 
-    Every repository stays in the copy, multi-repo as data generation wrote it, so the index built
+    Every listed repository stays in the copy, multi-repo as data generation wrote it, so the index built
     from ``dest_dir`` holds the focal repository and all of its siblings. ``parent_target_path``
     itself is not modified (apart from the catalog file), so other runs that reuse it are unaffected.
     """
@@ -305,8 +295,18 @@ def prepare_context_codebase(git_repo: str, git_branch: str, git_repos: list[dic
     dest = Path(dest_dir)
     if dest.exists():
         shutil.rmtree(dest)
-    shutil.copytree(parent_target_path, dest)
+    dest.mkdir(parents=True)
+    for slug in dict.fromkeys(repo["git_slug"] for repo in catalog["repos"]):
+        if slug != focal_slug:
+            shutil.copytree(Path(parent_target_path) / slug, dest / slug)
+    root_files = [CATALOG_FILENAME] + [f"{name}{suffix}"
+                 for name in ("durations", "tokens", "project_metrics", "benchmark_results")
+                 for suffix in (".json", ".txt", "_metadata.txt")]
+    for name in root_files:
+        source = Path(parent_target_path) / name
+        if source.is_file():
+            shutil.copy2(source, dest / name)
     counts = annotate_focal_repo(f"{parent_target_path}/{focal_slug}", str(dest / focal_slug), catalog,
-                                 focal_slug, single_repo=False)
+                                 focal_slug)
     logger.info("Annotated focal repository %s in %s: %s", focal_slug, dest_dir, counts)
     return counts

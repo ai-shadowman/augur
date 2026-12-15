@@ -1,5 +1,11 @@
 # Single Repo With Context Scan Design
 
+> **Historical design:** The implementation evolved to build one shared index of
+> all listed repositories for both the overview and focal reports. The separate
+> focal indexing pass described below is superseded. See the
+> [current workflow guide](../../../workflows/examples/code_understanding/README.md#single-repository-with-context)
+> for supported behavior and usage.
+
 All code paths below are relative to `workflows/examples/code_understanding/`.
 
 ## Summary

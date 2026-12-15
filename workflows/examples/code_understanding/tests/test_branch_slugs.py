@@ -114,8 +114,12 @@ def _in_memory_mlflow_env():
                     return rec["artifacts"][asset_file_path]
             raise FileNotFoundError(f"404 Not Found: {asset_file_path}")
 
-        with mock.patch.object(mloader_mod.MlFlowAssetLoader, "download", _fake_download):
-            yield dloader_mod, mloader_mod, fetch_reports_mod
+        with mock.patch.object(dloader_mod, "DefaultAssetLoader", dloader_mod.DefaultAssetLoader), \
+             mock.patch.object(mloader_mod.MlFlowAssetLoader, "download", _fake_download):
+            # Restore the real loader for this test without leaking it to offline tests.
+            importlib.reload(dloader_mod)
+            with mock.patch.object(fetch_reports_mod, "DefaultAssetLoader", dloader_mod.DefaultAssetLoader):
+                yield dloader_mod, mloader_mod, fetch_reports_mod
 
 
 class TestBranchSlugs(unittest.TestCase):

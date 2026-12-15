@@ -182,6 +182,28 @@ class TestTokenCostTracker(unittest.TestCase):
         self.assertEqual(totals["total_output_tokens"], 0)
         self.assertEqual(totals["total_cost"], 0.0)
 
+    def test_analysis_reload_omits_overview_search_and_query_embeddings(self):
+        self.addCleanup(TokenCostTracker.reset_instance)
+        overview = TokenCostTracker.reset_instance()
+        overview.track("GraphRAG Indexing (chat)", prompt_tokens=100, output_tokens=10)
+        overview.track("GraphRAG Indexing Embeddings (embed)", prompt_tokens=200)
+        overview.track("Data Generation (chat)", prompt_tokens=300, output_tokens=20)
+        overview.track_global_search(prompt_tokens=1000, output_tokens=500)
+        overview.track_embedding(prompt_tokens=50)
+
+        with tempfile.TemporaryDirectory() as directory:
+            tokens_file = os.path.join(directory, "tokens.json")
+            overview.save_to_file(tokens_file)
+            focal = TokenCostTracker.reset_instance()
+            focal.load_and_merge(tokens_file, current_stage="Analysis")
+            focal.track_chat(prompt_tokens=11, output_tokens=3)
+
+        self.assertEqual(set(focal.records), {
+            "GraphRAG Indexing (chat)", "GraphRAG Indexing Embeddings (embed)",
+            "Data Generation (chat)", f"GraphRAG Chat ({focal.chat_model})",
+        })
+        self.assertEqual(focal.get_totals()["total_tokens"], 644)
+
 
 class TestDependencyAnalyzerIntegration(unittest.TestCase):
     """Test DependencyAnalyzer integration with TokenCostTracker."""

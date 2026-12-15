@@ -1,5 +1,11 @@
 # Single Repo With Context Scan Implementation Plan
 
+> **Historical plan:** The implementation evolved to build one shared index of
+> all listed repositories for both the overview and focal reports. The separate
+> focal indexing pass described below is superseded. See the
+> [current workflow guide](../../../workflows/examples/code_understanding/README.md#single-repository-with-context)
+> for supported behavior and usage.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add a third run mode that runs the multi-repo scan, stores a repo catalog, then deep-scans one focal repository with its cross-repository imports resolved against that catalog.

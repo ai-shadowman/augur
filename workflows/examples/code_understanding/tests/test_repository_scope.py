@@ -17,6 +17,22 @@ REPOS = [{"git_repo": FOCAL, "git_branch": "main"},
 
 
 class TestRepositoryArguments(unittest.TestCase):
+    def test_equivalent_focal_urls_keep_the_listed_identity_once(self):
+        for focal in ("https://github.com/org/focal", FOCAL + "/", "https://github.com/org/focal/"):
+            with self.subTest(focal=focal):
+                self.assertEqual(prompt_utils.resolve_repository_arguments(
+                    git_repo=focal, git_branch="", git_repos=REPOS), REPOS)
+
+    def test_same_url_on_a_different_branch_is_a_distinct_repository_argument(self):
+        self.assertEqual(prompt_utils.resolve_repository_arguments(
+            git_repo=FOCAL, git_branch="develop", git_repos=REPOS),
+            [{"git_repo": FOCAL, "git_branch": "develop"}, *REPOS])
+
+    def test_equivalent_focal_with_missing_listed_branch_defaults_to_main(self):
+        repos = [{"git_repo": FOCAL}]
+        self.assertEqual(prompt_utils.resolve_repository_arguments(
+            git_repo="https://github.com/org/focal/", git_repos=repos), repos)
+
     def test_explicit_repositories_win_over_environment_and_keep_exact_urls(self):
         with patch.dict(os.environ, {"GIT_REPO_LIST_CONTENTS": '[{"git_repo":"wrong"}]'}):
             self.assertEqual(prompt_utils.resolve_repository_arguments(

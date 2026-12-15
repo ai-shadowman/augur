@@ -314,7 +314,7 @@ run-adhoc-query: ## Run an ad-hoc GraphRAG query Job in OpenShift (requires QUES
 	oc delete configmap adhoc-query-$$JOB_ID -n $$KFP_NAMESPACE --ignore-not-found=true; \
 	exit $$LOG_EXIT
 
-run-pipelines: ## Trigger and stream a single-repo or multi-repo KFP run Job in OpenShift
+run-pipelines: ## Trigger and stream a single-repo, multi-repo, or context KFP run Job in OpenShift
 	@CLI_PIPELINE_REPO_LIST="$$PIPELINE_GIT_REPO_LIST" && \
 	CLI_GIT_REPO_LIST="$$GIT_REPO_LIST" && \
 	set -a && . $(ENV_FILE) && set +a && \

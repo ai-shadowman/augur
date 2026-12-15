@@ -20,7 +20,7 @@ if BASE_DIR not in sys.path:
 # Provide mock stubs for container dependencies when running in local environments
 for pkg_name in [
     "graphrag", "graphrag.api", "graphrag.config", "graphrag.config.load_config",
-    "pandas", "yaml", "mlflow", "mlflow.tracking", "mlflow.metrics", "mlflow.metrics.genai",
+    "pandas", "yaml", "mlflow", "mlflow.version", "mlflow.tracking", "mlflow.metrics", "mlflow.metrics.genai",
     "requests", "deepeval",
     "pyvis", "pyvis.network", "networkx", "matplotlib", "matplotlib.pyplot", "litellm",
     "sdg_hub", "sdg_hub.core", "sdg_hub.core.flow", "flows.flow_extensions", "datasets",
@@ -33,6 +33,14 @@ for pkg_name in [
 
 from utils.duration_tracker import DurationTracker
 from utils.token_tracker import TokenCostTracker
+
+
+def setUpModule():
+    # Loader doubles must not replace the real language mappings used by these tests.
+    mappings = json.loads((Path(BASE_DIR) / "assets/mappings/language_mappings.json").read_text())
+    mapping_patch = patch("utils.code_utils._MAPPINGS", mappings)
+    mapping_patch.start()
+    unittest.addModuleCleanup(mapping_patch.stop)
 
 
 class TestDataGenerationDurationTelemetry(unittest.TestCase):
@@ -738,6 +746,7 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         loader = self.enterContext(patch("loaders.default_asset_loader.DefaultAssetLoader"))
         loader.RESULTS_PATH_PREFIX_PIPELINES = AssetLoader.RESULTS_PATH_PREFIX_PIPELINES
         loader.RESULTS_PATH_PREFIX_REPO_DATASETS = AssetLoader.RESULTS_PATH_PREFIX_REPO_DATASETS
+        loader.return_value._loader.asset_base_uri = str(self.root / "assets")
         loader.get_log_results_artifact_path.side_effect = AssetLoader.get_log_results_artifact_path
         loader.return_value.num_prompts.return_value = 0
         self.reports = {}
@@ -748,7 +757,8 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
             if path.endswith(".md"):
                 self.reports[path] = kwargs["content"]
 
-        loader.return_value.log_results.side_effect = save_report
+        self.log_results = loader.return_value.log_results
+        self.log_results.side_effect = save_report
         tokens = MagicMock(records={"Indexing": {}, "Data Generation": {}})
         tokens.git_slug = tokens.git_repo = None
         tokens.format_markdown_section.return_value = ""
@@ -834,9 +844,16 @@ class TestFocalCodeMetricsIsolation(unittest.TestCase):
         report = self.logged_results["migration_report_portfolio.md"]
         self.assertEqual(report["artifact_path"], "results/pipelines/multi-repo/portfolio")
         self.assertEqual(report["tags"]["git_slug"], "portfolio")
-        index = self.logged_results[str(self.graph / "output")]
-        self.assertEqual(index["artifact_path"], "results/datasets/repos/multi-repo/portfolio")
-        self.assertEqual(index["tags"]["git_slug"], "portfolio")
+        indexes = [call.kwargs for call in self.log_results.call_args_list
+                   if call.args[0] == str(self.graph / "output")]
+        self.assertEqual(indexes, [
+            {"artifact_path": "results/datasets/repos/multi-repo/portfolio",
+             "tags": {"git_slug": "portfolio", "category": "indexing", "multi_repo": "True",
+                      "scan_mode": "single-repo-with-context"}},
+            {"artifact_path": f"results/datasets/repos/{self.focal_slug}",
+             "tags": {"git_slug": self.focal_slug, "category": "indexing", "multi_repo": "False",
+                      "scan_mode": "single-repo-with-context"}},
+        ])
         self.assertEqual(self.visualization.call_args_list[0].args[0].git_slug, "portfolio")
         # No focal-only index: the focal report reads the combined one, so its scope covers every repository.
         self.assertEqual(list(self.indexed_metrics), [str(self.graph)])

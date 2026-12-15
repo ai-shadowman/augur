@@ -77,12 +77,19 @@ make run-pipelines ARGS="--single-repo-with-context"
 make run-pipelines ARGS="--multi-repo" PIPELINE_GIT_REPO_LIST=/path/to/custom_repos.json
 ```
 
+These overrides leave the host `.env` unchanged, but `make run-pipelines` writes
+the selected repository-list contents and any focal repository/branch overrides
+into the in-cluster `code-understanding-env` Secret. Those values persist until
+replaced, for example by `make update-secrets` or a later run with new values.
+
 ## Direct Local Execution Note
 
 `GIT_REPO_LIST`, `PIPELINE_GIT_REPO_LIST`, and `.augurconfig/repo_list.json` are consumed by host Make targets, not automatically by direct script or local Python invocations:
 
-- Direct `workflows/examples/code_understanding/scripts/run_pipelines.sh --single-repo-with-context` invocations and KFP `single_repo_with_context` components require `GIT_REPO_LIST_CONTENTS` and do **not** fall back to bundled assets.
-- Direct local non-KFP Python runs read `GIT_REPO_LIST_CONTENTS` when set, falling back to the configured asset loader otherwise.
+- Direct `workflows/examples/code_understanding/scripts/run_pipelines.sh --single-repo-with-context` invocations require `GIT_REPO_LIST_CONTENTS`.
+- KFP and local context pipeline functions accept explicit `runnable_repos` JSON, then use `GIT_REPO_LIST_CONTENTS` when it is empty. Local multi-repo orchestration uses the same order. These paths do **not** fall back to bundled assets or a historical repository list.
+- MLflow analysis-only runs recover the repository arguments saved for the explicitly selected prior run; this is separate from loading a host configuration file. Context mode does not support `--analysis-only`.
+- The local analysis notebook passes `GIT_REPO_LIST_CONTENTS` explicitly for multi-repository reports, including with MLflow when no KFP run ID is available.
 
 ```bash
 export GIT_REPO_LIST_CONTENTS="$(cat .augurconfig/repo_list.json)"

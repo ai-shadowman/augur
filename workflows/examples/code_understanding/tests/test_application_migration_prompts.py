@@ -40,7 +40,7 @@ sys.modules["mlflow"].active_run.return_value = None
 from loaders.default_asset_loader import DefaultAssetLoader
 from utils.code_metrics_tracker import CodeMetricsTracker
 from utils.duration_tracker import DurationTracker
-from utils.graphrag_utils import DependencyAnalyzer
+from utils.graphrag_utils import CONTEXT_REPORT_RULES, DependencyAnalyzer
 from utils.token_tracker import TokenCostTracker
 
 multi_repo = sys.argv[1] == "multi"
@@ -92,8 +92,13 @@ async def offline_query(prompt, **options):
         return '{"modernization_enhanced_code_migration_plan": [{"component": "ENHANCED-COMPONENT-EVIDENCE"}]}'
     return '{"plan": []}'
 
-with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
-    stack.enter_context(patch.dict(os.environ, {"ASSET_LOADER": "local"}))
+with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+    root = os.path.join(directory, "graph")
+    os.mkdir(root)
+    stack.enter_context(patch.dict(os.environ, {
+        "ASSET_LOADER": "local", "PARENT_TARGET_PATH": os.path.join(directory, "target"),
+        "PARENT_SOURCE_PATH": os.path.join(directory, "source"),
+    }))
     stack.enter_context(patch.object(DependencyAnalyzer, "_setup_search"))
     stack.enter_context(patch.object(DependencyAnalyzer, "_extract_indexed_git_urls",
                                     return_value=indexed_urls))
@@ -119,6 +124,7 @@ with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
         report = asyncio.run(analyzer.generate_migration_report(
             scan_mode=scan_mode, git_repos=supplied_repos))
     print(json.dumps({"queries": queries, "report": report,
+                      "context_report_rules": CONTEXT_REPORT_RULES,
                       "git_slug": analyzer.git_slug, "multi_repo": analyzer.multi_repo}))
 '''
 
@@ -214,8 +220,6 @@ class TestApplicationMigrationPrompts(unittest.TestCase):
     def test_context_report_sections_receive_scope_and_every_repository(self):
         import json
 
-        from utils.graphrag_utils import CONTEXT_REPORT_RULES
-
         result = self.generate_report("context")
         self.assertEqual(len(result["queries"]), 12)
         for query in result["queries"]:
@@ -227,7 +231,7 @@ class TestApplicationMigrationPrompts(unittest.TestCase):
                 "focal_repository_slug": "billing-main",
                 "indexed_repository_urls": ["https://github.com/acme/billing", "https://github.com/acme/web"],
             })
-            self.assertTrue(rules.startswith(CONTEXT_REPORT_RULES))
+            self.assertTrue(rules.startswith(result["context_report_rules"]))
 
     def test_single_and_multi_repo_prompts_carry_no_context_scope_or_rules(self):
         for mode in ("single", "multi"):

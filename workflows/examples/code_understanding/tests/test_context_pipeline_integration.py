@@ -120,7 +120,8 @@ class TestContextSubmission(unittest.TestCase):
                 encoding="utf-8",
             )
             (stubs / "sitecustomize.py").write_text(
-                f"import sys\nsys.path.insert(0, {str(stubs)!r})\n",
+                f"import sys\nsys.path.insert(0, {str(stubs)!r})\n"
+                "import services.trigger_run, services.update_repos\n",
                 encoding="utf-8",
             )
             python_dir = directory / "bin"
@@ -261,7 +262,26 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         self.assertEqual((path, calls["codebase_path"], calls["scan_mode"]),
                          ("graph", "target-single-repo-with-context", "single-repo-with-context"))
 
+    def test_context_empty_branch_uses_main_for_annotation_and_publication(self):
+        from unittest.mock import patch
+
+        for ambient_branch in ("develop", ""):
+            with self.subTest(ambient_branch=ambient_branch), \
+                 patch.dict(os.environ, {"GIT_BRANCH": ambient_branch}):
+                _, calls, prepare, repos = self.run_multi_repo(
+                    scan_mode="single-repo-with-context", git_repo=REPOS[0]["git_repo"], git_branch="")
+                prepare.assert_called_once_with(REPOS[0]["git_repo"], "main", repos, "target",
+                                                "target-single-repo-with-context")
+                self.assertEqual(calls["git_branch"], "main")
+
     def test_local_context_pipeline_passes_resolved_repos_to_overview_stages(self):
+        from utils.duration_tracker import DurationTracker
+        from utils.token_tracker import TokenCostTracker
+
+        DurationTracker.reset_instance()
+        TokenCostTracker.reset_instance()
+        self.addCleanup(DurationTracker.reset_instance)
+        self.addCleanup(TokenCostTracker.reset_instance)
         source = ROOT / "pipelines/orchestrator.py"
         tree = ast.parse(source.read_text(encoding="utf-8"))
         function = next(
@@ -289,9 +309,13 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         class FakeAnalysis:
             def run_multi_repo(self, pipeline_run_id="", project_slug="", git_repos=None, **kwargs):
                 observed["overview_analysis"] = list(git_repos) if git_repos is not None else "reloaded_from_env"
+                DurationTracker.get_instance().record_step("Analysis", "Overview report", 3)
+                TokenCostTracker.get_instance().records["overview-only"] = {"prompt_tokens": 100}
 
             def run(self, **kwargs):
                 observed["focal_report"] = kwargs
+                observed["focal_durations"] = DurationTracker.get_instance().get_all_records()
+                observed["focal_tokens"] = dict(TokenCostTracker.get_instance().records)
 
         loader_mod = types.ModuleType("loaders.default_asset_loader")
         loader_mod.DefaultAssetLoader = lambda: types.SimpleNamespace(download=lambda *_: [])
@@ -333,6 +357,8 @@ class TestContextPipelineWorkspace(unittest.TestCase):
         self.assertEqual(observed["generation"], expected)
         self.assertEqual(observed["overview_index"], expected)
         self.assertEqual(observed["overview_analysis"], expected)
+        self.assertEqual(observed["focal_durations"], [])
+        self.assertEqual(observed["focal_tokens"], {})
         self.assertEqual(observed["overview_index_kwargs"], {
             "scan_mode": "single-repo-with-context", "git_repo": "https://github.com/org/focal", "git_branch": "main",
         })

@@ -72,6 +72,12 @@ class TestRequireFocalInList(unittest.TestCase):
         self.assertEqual(require_focal_in_list(TIMETABLE, "main", self.LIST),
                          generate_slug_from_repo(TIMETABLE, "main"))
 
+    def test_empty_focal_branch_means_main(self):
+        for branch in ("", None):
+            with self.subTest(branch=branch):
+                self.assertEqual(require_focal_in_list(TIMETABLE, branch, self.LIST),
+                                 "org-timetable-main")
+
     def test_empty_git_repo_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "GIT_REPO"):
             require_focal_in_list("", "main", self.LIST)
@@ -449,7 +455,7 @@ class TestAnnotateCodeFile(unittest.TestCase):
 
                 _annotate_code_file(self.path, {import_name: self.ANNOTATION})
 
-                expected = text.replace("multi_repo true", "multi_repo false", 1).replace(
+                expected = text.replace(
                     f"- [import] {import_name}{end}",
                     f"- [import] {import_name} {self.ANNOTATION}{end}", 1)
                 self.assertEqual(self.path.read_bytes(), expected.encode("utf-8"))
@@ -463,11 +469,12 @@ class TestAnnotateCodeFile(unittest.TestCase):
     def test_longer_import_sharing_an_annotation_prefix_is_not_annotated(self):
         text = self.generated_header("java", "com.org.train.TrainUtils") + "\r\n"
         self.path.write_bytes(text.encode("utf-8"))
+        os.utime(self.path, ns=(1_000_000_000, 1_000_000_000))
 
         _annotate_code_file(self.path, {"com.org.train.Train": self.ANNOTATION})
 
-        self.assertEqual(self.path.read_bytes(),
-                         text.replace("multi_repo true", "multi_repo false", 1).encode("utf-8"))
+        self.assertEqual(self.path.read_bytes(), text.encode("utf-8"))
+        self.assertEqual(self.path.stat().st_mtime_ns, 1_000_000_000)
 
 
 class TestAnnotateFocalRepo(RealYaml):
@@ -506,9 +513,9 @@ class TestAnnotateFocalRepo(RealYaml):
     def snapshot(self, root):
         return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
-    def test_first_line_flag_is_forced_false(self):
+    def test_first_line_flag_is_preserved(self):
         self.annotate()
-        self.assertEqual(self.lines()[0], self.HEADER.replace("multi_repo true", "multi_repo false").rstrip("\n"))
+        self.assertEqual(self.lines()[0], self.HEADER.rstrip("\n"))
 
     def test_flag_already_false_is_left_false(self):
         header = self.HEADER.replace("multi_repo true", "multi_repo false")
@@ -525,17 +532,17 @@ class TestAnnotateFocalRepo(RealYaml):
         self.annotate()
         self.assertEqual(self.lines()[6:8], ["- [import] java.util.List", "- [library] junit 5"])
 
-    def test_only_the_flag_and_resolved_lines_differ(self):
+    def test_only_resolved_import_lines_differ(self):
         self.annotate()
         before, after = self.code(self.source).split("\n"), self.lines()
         self.assertEqual(len(before), len(after))
-        self.assertEqual([i for i, (a, b) in enumerate(zip(before, after)) if a != b], [0, 5])
+        self.assertEqual([i for i, (a, b) in enumerate(zip(before, after)) if a != b], [5])
         self.assertTrue(self.code().endswith("// - [import] com.org.train.Train\n"))
 
     def test_line_endings_and_missing_final_newline_are_kept(self):
         self.write_code((self.HEADER + self.REST).replace("\n", "\r\n").removesuffix("\r\n"))
         self.annotate()
-        self.assertEqual(self.code(), (self.HEADER + self.REST).replace("multi_repo true", "multi_repo false")
+        self.assertEqual(self.code(), (self.HEADER + self.REST)
                          .replace("- [import] com.org.train.Train\n", self.ANNOTATED + "\n", 1)
                          .replace("\n", "\r\n").removesuffix("\r\n"))
 
@@ -544,7 +551,7 @@ class TestAnnotateFocalRepo(RealYaml):
         self.annotate()
         lines = self.lines()
         self.assertEqual(lines[0], "/*")
-        self.assertIn("repository slug S, multi_repo false", lines[1])
+        self.assertIn("repository slug S, multi_repo true", lines[1])
         self.assertEqual(lines[6], self.ANNOTATED)
 
     def test_header_lookalike_in_code_body_is_not_rewritten(self):
@@ -555,31 +562,29 @@ class TestAnnotateFocalRepo(RealYaml):
         self.assertEqual(self.lines()[9:], ["import com.org.train.Train;", "// - [import] com.org.train.Train",
                                             *body.split("\n")])
 
-    def test_header_below_line_three_keeps_its_flag_with_a_warning(self):
+    def test_header_below_line_three_keeps_its_flag(self):
         self.write_code("/*\n\n\n" + self.HEADER.removeprefix("/*") + self.REST)
-        with self.assertLogs("utils.repo_catalog", "WARNING"):
-            self.annotate()
+        self.annotate()
         self.assertIn("multi_repo true", self.lines()[3])
         self.assertEqual(self.lines()[8], self.ANNOTATED)
 
-    def test_file_without_dependencies_block_only_changes_the_flag(self):
+    def test_file_without_dependencies_block_is_unchanged(self):
         text = self.HEADER + "\n Package: com.org.timetable*/\nimport com.org.train.Train;\n- [import] com.org.train.Train\n"
         self.write_code(text)
         self.annotate()
-        self.assertEqual(self.code(), text.replace("multi_repo true", "multi_repo false"))
+        self.assertEqual(self.code(), text)
 
-    def test_metadata_file_gets_flag_false_and_annotated_import(self):
+    def test_metadata_file_keeps_flag_and_gets_annotated_import(self):
         import yaml
 
         self.annotate()
         data = yaml.safe_load((self.dest / "src" / "Model_metadata.txt").read_text(encoding="utf-8"))
-        self.assertIs(data["multi_repo"], False)
+        self.assertEqual(data["multi_repo"], "true")
         self.assertEqual(data["imports_0"], "com.org.train.Train " + self.ANNOTATION)
         self.assertEqual(data["imports_1"], "java.util.List")
         self.assertEqual((data["file_path"], data["package"]), ("src/Model.java", "com.org.timetable"))
 
-    def test_annotated_copy_parses_as_single_repo(self):
-        # The provenance _belongs_to skip relies on the annotated copy reading as multi_repo false.
+    def test_annotated_copy_parses_as_multi_repo(self):
         from provenance.corpus import parse_header
 
         write_meta(self.source, "src/Model_metadata.txt", file_path="src/Model.java", git_repo="U", git_slug="S",
@@ -587,7 +592,7 @@ class TestAnnotateFocalRepo(RealYaml):
         self.annotate()
         for name in ("Model.txt", "Model_metadata.txt"):
             with self.subTest(name=name):
-                self.assertIs(parse_header((self.dest / "src" / name).read_text(encoding="utf-8")).multi_repo, False)
+                self.assertIs(parse_header((self.dest / "src" / name).read_text(encoding="utf-8")).multi_repo, True)
 
     def test_combined_index_copy_keeps_multi_repo_and_annotates_imports(self):
         import yaml
@@ -596,7 +601,7 @@ class TestAnnotateFocalRepo(RealYaml):
 
         write_meta(self.source, "src/Model_metadata.txt", file_path="src/Model.java", git_repo="U", git_slug="S",
                    multi_repo="true", imports_0="com.org.train.Train")
-        annotate_focal_repo(str(self.source), str(self.dest), self.CATALOG, self.FOCAL, single_repo=False)
+        annotate_focal_repo(str(self.source), str(self.dest), self.CATALOG, self.FOCAL)
         code = (self.dest / "src" / "Model.txt").read_text(encoding="utf-8")
         self.assertEqual(code, (self.HEADER + self.REST).replace("- [import] com.org.train.Train\n",
                                                                 self.ANNOTATED + "\n", 1))
@@ -611,8 +616,23 @@ class TestAnnotateFocalRepo(RealYaml):
         (self.source / "src" / "Model.txt").unlink()
         self.assertEqual(self.annotate()["files"], 1)
         data = yaml.safe_load((self.dest / "src" / "Model_metadata.txt").read_text(encoding="utf-8"))
-        self.assertIs(data["multi_repo"], False)
+        self.assertEqual(data["multi_repo"], "true")
         self.assertEqual(data["imports_0"], "com.org.train.Train " + self.ANNOTATION)
+
+    def test_files_without_resolved_imports_keep_bytes_and_modification_times(self):
+        self.write_code(self.HEADER + "\nDependencies:\n- [import] java.util.List\n*/\n")
+        meta = self.source / "src" / "Model_metadata.txt"
+        meta.write_text("# keep this comment and formatting\nfile_path: src/Model.java\n"
+                        "multi_repo: true\nimports_0: 'java.util.List'\n", encoding="utf-8")
+        for path in (meta, self.source / "src" / "Model.txt"):
+            os.utime(path, ns=(1_000_000_000, 1_000_000_000))
+
+        self.assertEqual(self.annotate(), {"files": 1, "resolved_imports": 0, "unresolved_imports": 1})
+
+        for path in (meta, self.source / "src" / "Model.txt"):
+            copied = self.dest / path.relative_to(self.source)
+            self.assertEqual(copied.read_bytes(), path.read_bytes())
+            self.assertEqual(copied.stat().st_mtime_ns, 1_000_000_000)
 
     def test_source_dir_is_not_modified(self):
         before = self.snapshot(self.source)
@@ -758,6 +778,60 @@ class TestPrepareContextCodebase(RealYaml):
         self.prepare(TIMETABLE)
         self.assertFalse((self.dest / "stale.txt").exists())
 
+    def test_only_listed_repositories_and_root_telemetry_and_catalog_are_copied(self):
+        write_meta(self.parent / "org-removed-main", "Removed_metadata.txt", file_path="Removed.java")
+        (self.parent / "unrelated.txt").write_text("out-of-scope evidence", encoding="utf-8")
+        (self.parent / "unrelated.json").write_text("{}", encoding="utf-8")
+        telemetry = {f"{name}{suffix}" for name in
+                     ("durations", "tokens", "project_metrics", "benchmark_results")
+                     for suffix in (".json", ".txt", "_metadata.txt")}
+        for name in telemetry:
+            (self.parent / name).write_text("{}\n", encoding="utf-8")
+
+        self.prepare(TIMETABLE)
+
+        self.assertEqual({path.name for path in self.dest.iterdir()},
+                         {self.focal_slug, self.train_slug, "repo_catalog.json", *telemetry})
+        for name in telemetry | {"repo_catalog.json"}:
+            self.assertEqual((self.dest / name).read_bytes(), (self.parent / name).read_bytes())
+        catalog = json.loads((self.dest / "repo_catalog.json").read_text(encoding="utf-8"))
+        self.assertEqual({repo["git_slug"] for repo in catalog["repos"]},
+                         {"org-train-main", "org-timetable-main"})
+
+    def test_focal_tree_is_copied_once(self):
+        import shutil
+
+        with patch("shutil.copytree", wraps=shutil.copytree) as copytree:
+            self.prepare(TIMETABLE)
+
+        self.assertEqual(sum(Path(call.args[0]) == self.parent / self.focal_slug
+                             for call in copytree.call_args_list), 1)
+        code = (self.dest / self.focal_slug / "src" / "Model.txt").read_text(encoding="utf-8")
+        self.assertEqual(code.count("provided by repository"), 1)
+
+    def test_duplicate_and_equivalent_repos_copy_each_slug_once_and_preserve_scope(self):
+        import shutil
+
+        self.LIST = [*self.LIST, {"git_repo": TRAIN}, {"git_repo": TRAIN + ".git"},
+                     {"git_repo": TIMETABLE + "/"}]
+        write_meta(self.parent / "org-unlisted-main", "Other_metadata.txt", file_path="Other.java")
+        source = (self.parent / self.focal_slug / "src" / "Model.txt").read_bytes()
+        with patch("shutil.copytree", wraps=shutil.copytree) as copytree:
+            self.prepare(TIMETABLE)
+
+        self.assertEqual({path.name for path in self.dest.iterdir()},
+                         {self.focal_slug, self.train_slug, "repo_catalog.json"})
+        for slug in (self.focal_slug, self.train_slug):
+            self.assertEqual(sum(Path(call.args[0]) == self.parent / slug
+                                 for call in copytree.call_args_list), 1)
+        catalog = json.loads((self.dest / "repo_catalog.json").read_text(encoding="utf-8"))
+        self.assertEqual([repo["git_repo"] for repo in catalog["repos"]],
+                         [repo["git_repo"] for repo in self.LIST])
+        self.assertEqual((self.parent / self.focal_slug / "src" / "Model.txt").read_bytes(), source)
+        annotated = (self.dest / self.focal_slug / "src" / "Model.txt").read_text(encoding="utf-8")
+        self.assertIn("provided by repository", annotated)
+        self.assertIn("multi_repo true", annotated)
+
     def test_unlisted_focal_fails_before_anything_is_written(self):
         with self.assertRaises(ValueError):
             self.prepare(RAIL)
@@ -770,7 +844,7 @@ class TestPrepareIndexingConfigContextRules(unittest.TestCase):
     NAMES = ("extract_graph.txt", "community_report.txt", "summarize_descriptions.txt",
              "global_search_reduce_system_prompt.txt")
 
-    def prepare(self, git_branch="main", **kwargs):
+    def prepare(self, git_branch="main", multi_repo=True, **kwargs):
         from utils.prompt_utils import prepare_indexing_config
 
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -781,7 +855,7 @@ class TestPrepareIndexingConfigContextRules(unittest.TestCase):
         os.chdir(tmp)
         self.addCleanup(os.chdir, cwd)
         with patch("loaders.default_asset_loader.DefaultAssetLoader"):
-            prepare_indexing_config(str(tmp / "graph"), "org-train-main", TRAIN, True,
+            prepare_indexing_config(str(tmp / "graph"), generate_slug_from_repo(TRAIN, git_branch), TRAIN, multi_repo,
                                     git_repos=[{"git_repo": TRAIN, "git_branch": git_branch}], **kwargs)
         read = lambda folder: {name: (folder / name).read_text() for name in self.NAMES}  # noqa: E731
         return read(tmp / "graph" / "prompts"), read(tmp / "prompts")
@@ -802,6 +876,16 @@ class TestPrepareIndexingConfigContextRules(unittest.TestCase):
         # The working-directory prompts are reused by later runs, so they stay as the assets.
         for name in self.NAMES:
             self.assertEqual(shared[name], (self.ASSETS / name).read_text(), name)
+
+    def test_nonmain_indexing_prompt_keeps_only_the_resolved_branch(self):
+        for multi_repo in (False, True):
+            with self.subTest(multi_repo=multi_repo):
+                copied, _ = self.prepare(git_branch="develop", multi_repo=multi_repo)
+                scope = copied["extract_graph.txt"].split(
+                    "--- BEGIN AUTHORITATIVE REPOSITORY ARGUMENTS ---", 1)[1].split(
+                    "--- END AUTHORITATIVE REPOSITORY ARGUMENTS ---", 1)[0]
+                self.assertIn("org-train-develop: https://github.com/org/train", scope)
+                self.assertNotIn("org-train-main", scope)
 
     def test_branch_braces_are_sanitized_before_graphrag_formats_prompts(self):
         from collections import defaultdict

@@ -44,8 +44,13 @@ def resolve_repository_arguments(git_repo: str = "", git_branch: str = "main",
     repos = list(git_repos or [])
     if use_run_repos and not repos:
         raise ValueError("Missing repository arguments for this run")
-    if git_repo and not any(repo["git_repo"] == git_repo for repo in repos):
-        repos.insert(0, {"git_repo": git_repo, "git_branch": git_branch or "main"})
+    if git_repo:
+        from utils.code_utils import generate_slug_from_repo
+
+        focal_slug = generate_slug_from_repo(git_repo, git_branch or "main")
+        if not any(generate_slug_from_repo(repo["git_repo"], repo.get("git_branch") or "main") == focal_slug
+                   for repo in repos):
+            repos.insert(0, {"git_repo": git_repo, "git_branch": git_branch or "main"})
     if not repos:
         raise ValueError("Missing repository arguments; repository scope cannot be inferred from generated evidence")
     return repos
@@ -123,7 +128,7 @@ def prepare_indexing_config(graphrag_source_path: str, git_slug: str, git_repo: 
     loader.download("graphrag/global_search_reduce_system_prompt.txt", download_dir="prompts")
 
     shutil.copytree("prompts", os.path.join(graphrag_source_path, "prompts"), dirs_exist_ok=True)
-    repos = resolve_repository_arguments(git_repo=git_repo, git_repos=git_repos,
+    repos = resolve_repository_arguments(git_repo=git_repo if git_repos is None else "", git_repos=git_repos,
                                          use_run_repos=multi_repo)
     scope = format_repository_scope(repos, focal_slug="" if multi_repo else git_slug)
     # GraphRAG formats these templates later; argument braces must remain literal data.
