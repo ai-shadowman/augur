@@ -171,9 +171,9 @@ Given metrics across all tested concurrency levels $C = \{c_1, c_2, \dots, c_k\}
 
 ### Stage 1: Synthetic Data Generation (`SDG_LLM_MAX_CONCURRENCY`)
 - In [`get_parsed_code_metadata()`](workflows/examples/code_understanding/pipelines/base/data_generation.py):
-  - Reads `llm_max_concurrency = int(os.getenv("SDG_LLM_MAX_CONCURRENCY", "10"))`, `llm_timeout = float(os.getenv("SDG_LLM_TIMEOUT", "600"))`, and `llm_num_retries = int(os.getenv("SDG_LLM_NUM_RETRIES", "10"))`, passing `max_concurrency` into SDG Hub's `flow.generate(dataset, max_concurrency=llm_max_concurrency)`.
-  - Reads optional `SDG_LLM_MAX_TOKENS`: when unset, blank, or `<= 0` (the default), `max_tokens` is omitted (`None`) from `flow.set_model_config(...)` so vLLM dynamically caps output per file to `max_model_len - input_tokens` without reserving a fixed output budget upfront. When set to a positive integer (e.g., `8192`), `max_tokens=int(...)` is passed explicitly for cloud gateways (OpenRouter, MaaS, Anthropic) that require an explicit limit or apply a small default cap.
-  - Includes a runtime safeguard that strips legacy `max_tokens`, `best_of`, and `top_k` keys from local or stale MLflow-downloaded `flow.yaml` files before `Flow.from_yaml(...)` loads them.
+  - Reads `SDG_LLM_MAX_CONCURRENCY` (default `10`), `SDG_LLM_TIMEOUT` (default `600` seconds), and `SDG_LLM_NUM_RETRIES` (default `10`), passing concurrency to SDG Hub's `flow.generate(...)`.
+  - Leaves `max_tokens` unset by default so vLLM can use the context remaining after each input prompt. Set optional `SDG_LLM_MAX_TOKENS` to a positive integer for gateways requiring an explicit output limit. Blank, non-positive, and comment-only values leave the limit unset; inline `#` comments are stripped.
+  - Strips legacy `max_tokens`, `best_of`, and `top_k` keys from downloaded flow YAML before loading it, including stale MLflow assets.
 
 ### Stage 2: GraphRAG Indexing (`GRAPHRAG_CONCURRENT_REQUESTS`)
 - In [`generate_graphrag_index()`](workflows/examples/code_understanding/pipelines/base/indexing.py):
@@ -210,13 +210,13 @@ GuideLLM benchmarking and Stage 1 / Stage 2 LLM tuning settings are configured i
 | `GUIDELLM_TARGET` | *(fallback)* | Optional override for target API base URL (falls back to `GRAPHRAG_LLM_API_BASE` / `CODE_LLM_API_BASE`). |
 | `GUIDELLM_MODEL` | *(fallback)* | Optional override for target model ID (falls back to `GRAPHRAG_LLM_ID` / `CODE_LLM_ID`). |
 | `GUIDELLM_API_KEY` | *(fallback)* | Optional override for target API token (falls back to `GRAPHRAG_LLM_TOKEN` / `CODE_LLM_TOKEN`). |
-| `SDG_LLM_TIMEOUT` | `600` | Per-request timeout (seconds) for Stage 1 code/config metadata extraction (`get_code_metadata`). |
-| `SDG_LLM_NUM_RETRIES` | `10` | LiteLLM retry count per request during Stage 1 metadata extraction. |
 | `SDG_LLM_MAX_CONCURRENCY` | `10` | Max concurrent LLM requests during Data Generation (auto-tuned when benchmark runs). |
-| `SDG_LLM_MAX_TOKENS` | *(unset / `None`)* | Optional max output tokens per file during Stage 1 metadata extraction. Leave unset (or `0`) on vLLM so output scales to `max_model_len - input_tokens`; set e.g. `8192` for cloud gateways (OpenRouter, MaaS, Anthropic) that require or cap omitted `max_tokens`. |
+| `SDG_LLM_TIMEOUT` | `600` | Per-request timeout in seconds for Stage 1 code/config metadata extraction. |
+| `SDG_LLM_NUM_RETRIES` | `10` | LiteLLM retry count per request during Stage 1 metadata extraction. |
+| `SDG_LLM_MAX_TOKENS` | *(unset)* | Optional Stage 1 output-token limit per file. Leave unset on vLLM; set a positive integer such as `8192` for gateways that need an explicit cap. |
 | `GRAPHRAG_CONCURRENT_REQUESTS` | `25` | Max concurrent LLM requests during GraphRAG Indexing (auto-tuned when benchmark runs). |
 
-> **OpenShift / Kubeflow Secret Note:** `make apply-secrets` loads `.env` via `oc create secret generic --from-env-file` (keep comments on their own line above `KEY=VALUE` entries), and [`inject_secret_as_env`](workflows/examples/code_understanding/utils/kubeflow_utils.py) maps the keys present in `code-understanding-env` when pipelines are compiled. After adding a *new* key like `SDG_LLM_MAX_TOKENS` to `.env`, run `make apply-secrets && make upload-pipelines` once so pipeline pods mount it.
+> **OpenShift / Kubeflow Secret note:** Keep comments on separate lines in `.env` for `oc create secret generic --from-env-file` compatibility. After adding a new key such as `SDG_LLM_MAX_TOKENS`, run `make apply-secrets` followed by `make upload-pipelines` so compiled pipeline components receive it.
 
 ---
 

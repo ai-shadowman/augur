@@ -346,6 +346,43 @@ class TestCodeMetricsTracker(unittest.TestCase):
             self.assertEqual(logged_dict["project_total_files"], 15.0)
             self.assertEqual(logged_dict["project_python_code_lines"], 800.0)
 
+    def test_multi_repo_telemetry_preserves_only_explicit_slugs(self):
+        from loaders.asset_loader import AssetLoader
+        from utils.duration_tracker import DurationTracker
+        from utils.token_tracker import TokenCostTracker
+
+        durations = DurationTracker(git_slug="sibling")
+        durations.record_step("Data Generation", "Scan", 1.0)
+        tokens = TokenCostTracker(git_slug="sibling")
+        tokens.track_chat(prompt_tokens=1, output_tokens=1)
+        with patch("mlflow.active_run", return_value=None), \
+             patch.dict(os.environ, {"MLFLOW_RUN_ID": ""}), \
+             patch("loaders.default_asset_loader.DefaultAssetLoader") as loader:
+            loader.RESULTS_PATH_PREFIX_TELEMETRY = "results/telemetry"
+            loader.get_log_results_artifact_path.side_effect = AssetLoader.get_log_results_artifact_path
+            for tracker, filename in ((self.tracker, "project_metrics.json"),
+                                      (durations, "durations.json"), (tokens, "tokens.json")):
+                for slug, expected_path, expected_tag in (
+                    (None, "results/telemetry/multi-repo", "multi-repo"),
+                    ("explicit-repo", "results/telemetry/multi-repo/explicit-repo", "explicit-repo"),
+                ):
+                    with self.subTest(tracker=type(tracker).__name__, slug=slug), \
+                         patch.object(tracker, "log_to_mlflow"):
+                        loader.reset_mock()
+                        tracker.upload_to_mlflow(git_slug=slug, multi_repo=True)
+                        uploaded = loader.return_value.log_results.call_args.kwargs
+                        self.assertEqual(uploaded["artifact_path"], expected_path)
+                        self.assertEqual(uploaded["tags"]["git_slug"], expected_tag)
+
+                        tracker.download_from_mlflow(git_slug=slug, multi_repo=True, current_stage="Analysis")
+                        if filename == "project_metrics.json":
+                            downloaded = loader.return_value.download_dir.call_args
+                            self.assertEqual(downloaded.args[0], expected_path)
+                        else:
+                            downloaded = loader.return_value.download.call_args
+                            self.assertEqual(downloaded.args[0], f"{expected_path}/{filename}")
+                            self.assertEqual(downloaded.kwargs["asset_tags"]["git_slug"], expected_tag)
+
     def test_format_summary(self):
         """Verify ASCII summary formatting contains title, counts, and language columns."""
         self.tracker.total_repo_files = 4

@@ -51,6 +51,10 @@ FACTS_FILENAME = "provenance.json"
 #: Overrides where :func:`load_facts` looks, for a run assembled by hand.
 FACTS_ENV = "AUGUR_PROVENANCE_FACTS"
 
+#: Set to "1" only while single-repo-with-context indexing runs GraphRAG: its
+#: index holds every listed repository, so each one is grounded separately.
+PER_REPOSITORY_ENV = "AUGUR_PROVENANCE_PER_REPOSITORY"
+
 #: The name the stitch is registered under in GraphRAG's workflow registry.
 WORKFLOW_NAME = "stitch_provenance"
 
@@ -252,7 +256,8 @@ async def run_workflow(config, context):
                          "relative imports resolve against the corpus alone", exc)
             text_units = None
         entities, relationships, grounding = graph_module.ground(
-            corpus_record, entities, relationships, text_units, repo_facts, documents
+            corpus_record, entities, relationships, text_units, repo_facts, documents,
+            per_repository=os.getenv(PER_REPOSITORY_ENV) == "1",
         )
         logger.info("provenance grounding:\n%s", grounding_report.render(grounding))
         result["grounding"] = grounding.to_dict()

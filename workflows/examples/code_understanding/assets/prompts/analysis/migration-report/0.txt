@@ -3,13 +3,13 @@ title: "### Dependency Graph"
 search_mode: "local"
 ---
 {% if multi_repo %}
-Generate a Mermaid dependency diagram that captures ALL git repositories present in the index.
+Generate a Mermaid dependency diagram for the repositories listed in the authoritative repository arguments.
 
 Requirements:
 1. Use `graph TD` (top-down) layout
 2. Each node represents one git repository.
    Use the full git repository URL as the node label (e.g. `A["https://github.com/org/ticket-monster"]`).
-   Include EVERY git repository you find in the data as a node — even repositories that have no cross-repository dependencies.
+   Include every supplied repository as a node, even if it has no cross-repository dependencies. Never add a repository absent from the supplied arguments.
 3. Add a directed edge A --> B only when repository A directly imports or depends on code from repository B. Omit edges entirely if no cross-repository dependencies exist.
 4. Keep the total node count ≤ 20.
 5. Output the Mermaid code block only — no explanation or preamble.

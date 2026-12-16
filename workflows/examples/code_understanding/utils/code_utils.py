@@ -1,20 +1,27 @@
 from collections import defaultdict
 
-from pygments.lexers import guess_lexer_for_filename
-
-from pygments.util import ClassNotFound
-
 import logging
 
 import os
 
 import sys
 
+try:
+    from pygments.lexers import guess_lexer_for_filename
+    from pygments.util import ClassNotFound
+except ImportError:
+    guess_lexer_for_filename = None
+
+    class ClassNotFound(Exception):
+        pass
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 logging.basicConfig(level=os.environ.get('LOGLEVEL', 'INFO').upper())
 
 CODE_METADATA_DIR = ".code_metadata"
+
+_MAPPINGS = None
 
 
 def _load_mappings():
@@ -31,16 +38,21 @@ def _load_mappings():
 
     return LocalAssetLoader().download("mappings/language_mappings.json")
 
+
+def _get_mappings():
+    global _MAPPINGS
+    if _MAPPINGS is None:
+        _MAPPINGS = _load_mappings()
+    return _MAPPINGS
+
 def _extract_git_owner_and_repo(git_url: str):
     """Extracts the (owner, repo) tuple from a git URL."""
     from utils.pipeline_utils import extract_git_owner_and_repo
 
     return extract_git_owner_and_repo(git_url)
 
-_MAPPINGS = _load_mappings()
-
 def get_file_extensions_for_language(language):
-    mappings = _MAPPINGS["file_extensions"]
+    mappings = _get_mappings()["file_extensions"]
 
     if language not in mappings:
         raise ValueError(f"Language={language} has not been mapped")
@@ -49,7 +61,7 @@ def get_file_extensions_for_language(language):
 
 
 def get_config_file_extensions_for_language(language):
-    mappings = _MAPPINGS["config_file_extensions"]
+    mappings = _get_mappings()["config_file_extensions"]
 
     language = language.strip().lower()
 
@@ -60,7 +72,7 @@ def get_config_file_extensions_for_language(language):
 
 
 def get_comment_delimiters_for_file_extension(file_extension):
-    mappings = _MAPPINGS["comment_delimiters_by_extension"]
+    mappings = _get_mappings()["comment_delimiters_by_extension"]
 
     if file_extension not in mappings:
         raise ValueError(f"File extension={file_extension} has not been mapped")
@@ -92,7 +104,7 @@ def process_large_code_file(abs_path: str, source_path: str):
 
 def get_exclude_dirs_for_language(language):
 
-    mappings = _MAPPINGS["exclude_dirs"]
+    mappings = _get_mappings()["exclude_dirs"]
 
     language = language.strip().lower()
 
@@ -103,7 +115,7 @@ def get_exclude_dirs_for_language(language):
 
 
 def get_comment_delimiters_for_language(language):
-    mappings = _MAPPINGS["comment_delimiters_by_language"]
+    mappings = _get_mappings()["comment_delimiters_by_language"]
 
     if language not in mappings:
         raise ValueError(f"Language={language} has not been mapped")
@@ -121,6 +133,8 @@ def get_detected_languages_for_repo(code_dir: str, ignore_policy=None):
     Returns:
         list[str]: Deduplicated list of detected language keys.
     """
+    if guess_lexer_for_filename is None:
+        from pygments.lexers import guess_lexer_for_filename as _missing_pygments  # noqa: F401
     from utils.repository_ignore import AUGURIGNORE_FILENAME, RepositoryIgnorePolicy
 
     languages = set()
@@ -130,7 +144,7 @@ def get_detected_languages_for_repo(code_dir: str, ignore_policy=None):
 
     threshold = 3
 
-    mappings = _MAPPINGS["pygments_mappings"]
+    mappings = _get_mappings()["pygments_mappings"]
 
     logging.debug(f"Language mappings: {mappings}")
 

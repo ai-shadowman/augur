@@ -71,7 +71,7 @@ adhocQuery:
 runPipelines:
   run: false
   jobId: ""
-  args: "--single"
+  args: "--single-repo"
   targetPath: "target"
   graphragSourcePath: "graph_rag_app/source"
 

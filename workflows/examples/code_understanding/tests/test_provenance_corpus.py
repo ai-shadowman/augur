@@ -215,6 +215,24 @@ class TestFromDocuments(unittest.TestCase):
         self.assertEqual([f.path for f in corpus.files], ["celery/worker/state.py"])
         self.assertEqual(corpus.unparsed, [])
 
+    def test_sidecars_with_shared_paths_are_deduplicated_within_each_slug(self):
+        for sidecars_first in [False, True]:
+            with self.subTest(sidecars_first=sidecars_first):
+                primary = [("state.txt", HEADER)]
+                sidecars = [
+                    (f"{slug}_metadata.txt", f"file_path: celery/worker/state.py\n"
+                     f"git_repo: https://example.com/{slug}\ngit_slug: {slug}\nmulti_repo: false\n")
+                    for slug in ["celery-v2-5-5", "other-main"]
+                ]
+                indexed = from_documents(document_frame(
+                    sidecars + primary if sidecars_first else primary + sidecars,
+                ))
+                self.assertEqual([(f.git_slug, f.path) for f in indexed.files], [
+                    ("celery-v2-5-5", "celery/worker/state.py"),
+                    ("other-main", "celery/worker/state.py"),
+                ])
+                self.assertEqual(indexed.files[0].git_repo, "https://github.com/celery/celery.git")
+
     def test_an_unparseable_document_is_named_rather_than_dropped(self):
         # A document with no header is one the grounding pass cannot speak
         # for, and that is worth knowing before concluding its entities were
