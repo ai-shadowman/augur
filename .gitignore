@@ -65,3 +65,6 @@ workflows/examples/code_understanding/assets/results/
 .augurconfig/*
 !.augurconfig/README.md
 !.augurconfig/*.example.json
+
+.agent/
+.impeccable/
