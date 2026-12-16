@@ -31,7 +31,7 @@ function makeEl(id = "", hidden = false) {
     appendChild() {}, remove() {},
     addEventListener(t, fn) { (listeners.get(t) || listeners.set(t, []).get(t)).push(fn); },
     dispatchEvent(e) { (listeners.get(e.type) || []).forEach((fn) => fn(e)); },
-    querySelector: () => null,
+    querySelector: (sel) => (sel === "button" ? makeEl("button") : null),
     querySelectorAll: () => [],
     get innerHTML() { return html; },
     set innerHTML(v) { html = String(v ?? ""); },
@@ -107,7 +107,7 @@ async function createApp(overrides = {}) {
   await flush(); await flush();
 
   const api = vm.runInContext(
-    "({ state, openChatSlider, closeChatSlider, sendQuestion, formatApiError, renderStageStepper, openDialog, closeDialog })",
+    "({ state, openChatSlider, closeChatSlider, sendQuestion, formatApiError, renderStageStepper, openDialog, closeDialog, runListCard, openReport, renderAnalyzeModalState, repoKey })",
     ctx,
   );
   return { ...api, $, shell, document, intervals };
@@ -188,4 +188,91 @@ test("renderStageStepper marks completed and active stages and detects embedded 
   assert.match(html, /cu-stage-step done">✓ Data Gen/);
   assert.match(html, /cu-stage-step active">Indexing/);
   assert.match(html, /2m elapsed/);
+});
+
+test("single-repo-with-context: Analyze modal submits focal_repo + scan_mode and runListCard renders context badge", async () => {
+  let postedBody = null;
+  const app = await createApp({
+    async custom(url, opts) {
+      if (url === "api/v2/pipelines" && opts.method === "POST") {
+        postedBody = JSON.parse(opts.body);
+        return { body: { job_id: "job-ctx-1", status: "SUBMITTED" } };
+      }
+      if (url.startsWith("api/v2/pipelines/runs/job-ctx-1")) {
+        return { body: { job_id: "job-ctx-1", status: "running", scan_mode: "single-repo-with-context" } };
+      }
+      return null;
+    },
+  });
+
+  app.state.repos = [
+    { git_repo: "https://github.com/org/billing-api", git_branch: "main" },
+    { git_repo: "https://github.com/org/shared-auth", git_branch: "main" },
+  ];
+  app.state.selected.add(app.repoKey(app.state.repos[0]));
+  app.state.selected.add(app.repoKey(app.state.repos[1]));
+
+  app.$("open-analyze").onclick();
+  assert.equal(app.state.analyzeMode, "single-repo-with-context");
+  assert.equal(app.$("start-analysis").textContent, "Start Context Analysis");
+  assert.match(app.$("analyze-overwrite-note").textContent, /billing-api @ main/);
+
+  app.$("project-slug-input").value = "billing-mod";
+  await app.$("start-analysis").onclick();
+
+  assert.equal(postedBody.scan_mode, "single-repo-with-context");
+  assert.deepEqual(postedBody.focal_repo, { git_repo: "https://github.com/org/billing-api", git_branch: "main" });
+  assert.equal(postedBody.repos.length, 2);
+  assert.equal(postedBody.project_slug, "billing-mod");
+
+  const cardHtml = app.runListCard({
+    run_id: "job-ctx-1",
+    name: "single_repo_with_context_billing-mod_20261216",
+    status: "Succeeded",
+    scan_mode: "single-repo-with-context",
+    git_repo: "https://github.com/org/billing-api",
+    git_branch: "main",
+    project_slug: "billing-mod",
+    repos: app.state.repos,
+  });
+  assert.match(cardHtml, /\+1 context/);
+  assert.match(cardHtml, /<strong>Focal:<\/strong> billing-api @ main/);
+  assert.match(cardHtml, /<strong>Context:<\/strong> shared-auth/);
+  assert.match(cardHtml, /data-scan-mode="single-repo-with-context"/);
+});
+
+test("single-repo-with-context: openReport enables Ecosystem Overview tab and marks Evaluation skipped", async () => {
+  const app = await createApp({
+    async custom(url) {
+      if (url.startsWith("api/v2/pipelines/runs/ctx-run-1")) {
+        assert.match(url, /scan_mode=single-repo-with-context/);
+        return {
+          body: {
+            job_id: "ctx-run-1",
+            status: "succeeded",
+            scan_mode: "single-repo-with-context",
+            analysis_report: "# Focal Report\nDetails for billing-api",
+            overview_report: "# Ecosystem Overview\nDetails for all repos",
+            evaluation_report: null,
+          },
+        };
+      }
+      return null;
+    },
+  });
+
+  await app.openReport(
+    "ctx-run-1",
+    "single_repo_with_context_billing_20261216",
+    "https://github.com/org/billing-api",
+    "main",
+    "billing-mod",
+    "single-repo-with-context",
+  );
+
+  assert.equal(app.$("report-tab-analysis").textContent, "Focal Migration Report");
+  assert.equal(app.$("report-tab-overview").classList.contains("hidden"), false);
+  assert.equal(app.$("report-tab-evaluation").disabled, true);
+  assert.equal(app.$("report-tab-evaluation").textContent, "Evaluation (Skipped)");
+  assert.match(app.$("report-viewer-content").innerHTML, /Focal Report/);
 });

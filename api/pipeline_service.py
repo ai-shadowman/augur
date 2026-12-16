@@ -19,6 +19,16 @@ if _CODE_UNDERSTANDING_DIR not in sys.path:
 logger = logging.getLogger(__name__)
 
 
+CONTEXT_SCAN_MODE = "single-repo-with-context"
+
+
+def _normalize_scan_mode(raw: str | None) -> str:
+    cleaned = (raw or "").strip().lower().replace("_", "-")
+    if cleaned in ("single-repo-with-context", "context"):
+        return CONTEXT_SCAN_MODE
+    return ""
+
+
 def submit_pipeline_run(
     repos: list[dict[str, str]],
     git_branch: str = "main",
@@ -26,6 +36,8 @@ def submit_pipeline_run(
     workspace: str | None = None,
     pipeline_run_id: str = "",
     project_slug: str = "",
+    scan_mode: str = "",
+    focal_repo: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Submit a KFP pipeline run via ``services.trigger_run``."""
     from services.trigger_run import trigger_run
@@ -37,6 +49,7 @@ def submit_pipeline_run(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     clean_ws = sanitize_slug(workspace or "")
     ws_param = clean_ws if (clean_ws and clean_ws.lower() != "default") else ""
+    norm_scan_mode = _normalize_scan_mode(scan_mode)
 
     has_credentials = any(bool((r.get("git_token") or "").strip()) for r in repos)
     catalog_entries: list[dict[str, str]] = []
@@ -52,7 +65,50 @@ def submit_pipeline_run(
             else dict(pub)
         )
 
-    if len(repos) == 1:
+    if norm_scan_mode == CONTEXT_SCAN_MODE:
+        if pipeline_run_id:
+            raise ValueError(
+                "Single-repo-with-context requires a full scan; analysis-only re-runs are not supported."
+            )
+        if len(public_repos) < 2:
+            raise ValueError(
+                "Single-repo-with-context requires at least 2 repositories (1 focal + 1 or more context repositories)."
+            )
+        if not focal_repo or not (focal_repo.get("git_repo") or "").strip():
+            raise ValueError("focal_repo is required when scan_mode is 'single-repo-with-context'.")
+        focal_url = focal_repo["git_repo"].strip()
+        focal_branch = (focal_repo.get("git_branch") or "main").strip() or "main"
+        from utils.repo_catalog import require_focal_in_list
+
+        require_focal_in_list(focal_url, focal_branch, public_repos)
+
+        pipeline_name = "single_repo_with_context"
+        resolved_slug = generate_multi_repo_slug(public_repos, project_slug=project_slug)
+        run_name = (
+            f"single_repo_with_context_{resolved_slug}_{timestamp}"
+            if resolved_slug and resolved_slug != "multi-repo"
+            else f"single_repo_with_context_{timestamp}"
+        )
+        if catalog_entries:
+            try:
+                log_repos(catalog_entries, namespace=namespace, workspace=workspace)
+            except Exception:
+                if has_credentials:
+                    raise
+                logger.warning(
+                    "log_repos failed for single-repo-with-context; continuing with pipeline submission.",
+                    exc_info=True,
+                )
+        params = {
+            "git_repo": focal_url,
+            "git_branch": focal_branch,
+            "parent_source_path": source_path,
+            "parent_target_path": target_path,
+            "runnable_repos": json.dumps(public_repos),
+            "project_slug": resolved_slug,
+            "project_workspace": ws_param,
+        }
+    elif len(repos) == 1:
         entry = catalog_entries[0]
         repo_url = entry["git_repo"]
         branch = entry["git_branch"]
@@ -120,6 +176,7 @@ def submit_pipeline_run(
         "job_id": run.run_id,
         "run_name": run_name,
         "pipeline_name": pipeline_name,
+        "scan_mode": norm_scan_mode,
         "project_slug": resolved_slug,
         "project_workspace": ws_param or "default",
     }
@@ -181,25 +238,50 @@ def fetch_reports_from_mlflow(
     workspace: str | None = None,
     project_slug: str = "",
     pipeline_run_id: str = "",
+    scan_mode: str = "",
 ) -> dict[str, Any]:
-    """Fetch migration + evaluation reports via ``services.fetch_reports``."""
+    """Fetch migration + evaluation reports (plus ecosystem overview for context runs) via ``services.fetch_reports``."""
     from services.fetch_reports import fetch_reports
     from utils.eval_utils import aggregate_evaluation_scores
+
+    norm_scan_mode = _normalize_scan_mode(scan_mode)
+    is_context = norm_scan_mode == CONTEXT_SCAN_MODE
 
     migration_report, evaluation_report, git_slug = fetch_reports(
         git_repo=git_repo,
         git_branch=git_branch,
-        multi_repo=multi_repo,
+        multi_repo=False if is_context else multi_repo,
         namespace=namespace,
         workspace=workspace,
-        project_slug=project_slug,
+        project_slug="" if is_context else project_slug,
         pipeline_run_id=pipeline_run_id,
     )
+    overview_report: str | None = None
+    if is_context:
+        try:
+            overview_report, _, _ = fetch_reports(
+                git_repo="",
+                git_branch=git_branch,
+                multi_repo=True,
+                namespace=namespace,
+                workspace=workspace,
+                project_slug=project_slug,
+                pipeline_run_id=pipeline_run_id,
+            )
+        except Exception:
+            logger.warning(
+                "Could not fetch ecosystem overview report for context run %s (slug=%r)",
+                pipeline_run_id,
+                project_slug,
+                exc_info=True,
+            )
     evaluation_scores = aggregate_evaluation_scores(evaluation_report)
     return {
         "migration_report": migration_report,
         "analysis_report": migration_report,
+        "overview_report": overview_report,
         "evaluation_report": evaluation_report,
         "evaluation_scores": evaluation_scores,
         "git_slug": git_slug,
+        "scan_mode": norm_scan_mode,
     }

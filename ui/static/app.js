@@ -82,6 +82,7 @@ const state = {
   animateLatest: false, allRuns: [], runPage: 0, selectedRunId: null,
   runsRefreshTimer: null,
   activeTab: "repos", activeReport: null,
+  analyzeMode: "single-repo-with-context", focalRepoKey: "",
   modelPricing: [], modelPricingDefaults: null, modelPricingLoaded: false, editingPricingModel: null,
   namespace: (() => { try { return sessionStorage.getItem("cu-namespace") || ""; } catch { return ""; } })(),
 };
@@ -176,7 +177,7 @@ async function refreshCurrentTab(btn) {
       await loadModelPricing();
     } else if (state.activeTab === "analysis" && state.activeReport) {
       const r = state.activeReport;
-      await openReport(r.runId, r.runName, r.gitRepo, r.gitBranch, r.projectSlug);
+      await openReport(r.runId, r.runName, r.gitRepo, r.gitBranch, r.projectSlug, r.scanMode || "");
     }
   } finally {
     if (btn) btn.disabled = false;
@@ -835,9 +836,16 @@ async function removeOrResetModelPricing(modelId, isReset = false) {
   }
 }
 
-function buildRunDetailUrl(runId, gitRepo, gitBranch, projectSlug, multiRepo = false) {
+function buildRunDetailUrl(runId, gitRepo, gitBranch, projectSlug, multiRepo = false, scanMode = "") {
   const qs = new URLSearchParams();
-  if (gitRepo) {
+  if (scanMode === "single-repo-with-context") {
+    qs.set("scan_mode", "single-repo-with-context");
+    if (gitRepo) {
+      qs.set("git_repo", gitRepo);
+      if (gitBranch) qs.set("git_branch", gitBranch);
+    }
+    if (projectSlug) qs.set("project_slug", projectSlug);
+  } else if (gitRepo) {
     qs.set("git_repo", gitRepo);
     if (gitBranch) qs.set("git_branch", gitBranch);
   } else if (projectSlug || multiRepo) {
@@ -969,15 +977,48 @@ async function downloadReportAsPdf(markdown, baseFilename, title = "", subtitle 
   setTimeout(restoreTitles, 2000);
 }
 
-async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
-  const snap = await api(buildRunDetailUrl(runId, gitRepo, gitBranch, projectSlug));
-  const isMulti = !gitRepo && Boolean(projectSlug || (runName || "").startsWith("multi_repo"));
-  state.activeReport = { runId, runName, gitRepo, gitBranch, projectSlug, isMulti };
+async function openReport(runId, runName, gitRepo, gitBranch, projectSlug, scanMode = "") {
+  const snap = await api(buildRunDetailUrl(runId, gitRepo, gitBranch, projectSlug, false, scanMode));
+  const resolvedScanMode = scanMode || snap.scan_mode || "";
+  const isContext = resolvedScanMode === "single-repo-with-context";
+  const isMulti = !isContext && !gitRepo && Boolean(projectSlug || (runName || "").startsWith("multi_repo"));
+  state.activeReport = { runId, runName, gitRepo, gitBranch, projectSlug, isMulti, scanMode: resolvedScanMode };
   const reportHeading = formatReportHeading(gitRepo, gitBranch, projectSlug);
   $("report-viewer-title").textContent = reportHeading;
-  $("report-viewer-subtitle").textContent = runName;
+  $("report-viewer-subtitle").textContent = isContext && projectSlug
+    ? `${runName} · Shared index: ${projectSlug}`
+    : runName;
 
-  const reports = { analysis: snap.analysis_report, evaluation: snap.evaluation_report };
+  const matchedRun = state.allRuns.find((r) => r.run_id === runId);
+  const ctxCount = isContext && matchedRun?.repos?.length > 1 ? matchedRun.repos.length - 1 : 0;
+  const ctxBadge = $("report-context-badge");
+  if (ctxBadge) {
+    if (isContext) {
+      ctxBadge.textContent = ctxCount > 0 ? `+${ctxCount} context` : "With Context";
+      ctxBadge.classList.remove("hidden");
+    } else {
+      ctxBadge.textContent = "";
+      ctxBadge.classList.add("hidden");
+    }
+  }
+
+  const analysisTabBtn = $("report-tab-analysis");
+  const overviewTabBtn = $("report-tab-overview");
+  const evalTabBtn = $("report-tab-evaluation");
+  if (analysisTabBtn) analysisTabBtn.textContent = isContext ? "Focal Migration Report" : "Analysis";
+  if (overviewTabBtn) overviewTabBtn.classList.toggle("hidden", !isContext);
+  if (evalTabBtn) {
+    const skipEval = isContext && !snap.evaluation_report;
+    evalTabBtn.disabled = skipEval;
+    evalTabBtn.textContent = skipEval ? "Evaluation (Skipped)" : "Analysis Evaluation";
+    evalTabBtn.title = skipEval ? "GraphRAG evaluation is skipped for multi-repo context indexes." : "";
+  }
+
+  const reports = {
+    analysis: snap.analysis_report,
+    overview: snap.overview_report,
+    evaluation: snap.evaluation_report,
+  };
   const queryBtn = $("report-query-code");
   const pdfBtn = $("report-export-pdf");
   const mdBtn = $("report-export-md");
@@ -991,14 +1032,18 @@ async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
   function updateReportHeaderActions(type) {
     const content = reports[type];
     const hasContent = Boolean(content);
+    const isEval = type === "evaluation";
+    const isOverview = type === "overview";
+    const fileSuffix = isOverview ? "ecosystem_overview" : "analysis_report";
+    const headingForExport = isOverview && projectSlug ? `${projectSlug} (Ecosystem Overview)` : reportHeading;
     if (pdfBtn) {
-      pdfBtn.classList.toggle("hidden", type !== "analysis");
+      pdfBtn.classList.toggle("hidden", isEval);
       pdfBtn.disabled = !hasContent;
       pdfBtn.onclick = async () => {
         if (!content) return;
         pdfBtn.disabled = true;
         try {
-          await downloadReportAsPdf(content, `${runName || runId}_analysis_report.pdf`, reportHeading, runName);
+          await downloadReportAsPdf(content, `${runName || runId}_${fileSuffix}.pdf`, headingForExport, runName);
         } catch (e) {
           banner(String(e.message || e), true);
         } finally {
@@ -1008,13 +1053,12 @@ async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
     }
     if (mdBtn) {
       mdBtn.disabled = !hasContent;
-      const isEval = type === "evaluation";
       mdBtn.innerHTML = `<svg aria-hidden="true" class="cu-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>${isEval ? "Download CSV" : "Download Markdown"}`;
       mdBtn.onclick = () => {
         if (!content) return;
         downloadBlob(
           content,
-          isEval ? `${runName || runId}_evaluation.csv` : `${runName || runId}_analysis_report.md`,
+          isEval ? `${runName || runId}_evaluation.csv` : `${runName || runId}_${fileSuffix}.md`,
           isEval ? "text/csv" : "text/markdown",
         );
       };
@@ -1200,7 +1244,11 @@ async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
       }
     } else {
       if (!content) {
-        $("report-viewer-content").innerHTML = `<p class="cu-muted">No analysis report available.</p>`;
+        const emptyLabel = type === "overview"
+          ? "No ecosystem overview report available."
+          : "No analysis report available.";
+        $("report-viewer-content").innerHTML = `<p class="cu-muted">${emptyLabel}</p>`;
+        if (tocWrap) tocWrap.classList.add("hidden");
       } else {
         try {
           $("report-viewer-content").innerHTML = renderMarkdown(content);
@@ -1216,7 +1264,8 @@ async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
             `</div>` +
             `<pre><code>${esc(content)}</code></pre>`;
         }
-        appendReportDl(content, `${runName || "report"}_analysis_report.pdf`);
+        const pdfSuffix = type === "overview" ? "ecosystem_overview.pdf" : "analysis_report.pdf";
+        appendReportDl(content, `${runName || "report"}_${pdfSuffix}`);
       }
     }
   }
@@ -1265,7 +1314,13 @@ function renderStageStepper(stageLabel, startIso) {
 
 function runListCard(run) {
   const succeeded = run.status === "Succeeded" || run.status === "Skipped";
-  const isMulti = Boolean(run.multi_repo) || (run.name || "").startsWith("multi_repo");
+  const isContext = (
+    run.scan_mode === "single-repo-with-context"
+    || (run.name || "").startsWith("single_repo_with_context")
+    || (run.name || "").startsWith("single-repo-with-context")
+  );
+  const scanMode = isContext ? "single-repo-with-context" : "";
+  const isMulti = !isContext && (Boolean(run.multi_repo) || (run.name || "").startsWith("multi_repo"));
   const projectSlug = run.project_slug || "";
   const title = isMulti
     ? (projectSlug ? `Combined repos (${projectSlug})` : "Combined repos")
@@ -1279,27 +1334,42 @@ function runListCard(run) {
       : run.git_repo
         ? [esc(run.git_repo)]
         : [];
-  const visibleCount = isMulti ? 1 : 2;
-  const visibleRepos = repoList.slice(0, visibleCount).join("<br/>");
-  const hiddenRepos = repoList.length > visibleCount
-    ? `<span class="cu-repo-overflow" style="display:none">${repoList.slice(visibleCount).map((r) => "<br/>" + r).join("")}</span>`
-      + `<br/><a href="#" class="cu-repo-toggle" data-total="${repoList.length}" style="font-size:0.8rem">${isMulti ? `Show all (${repoList.length})` : `More (${repoList.length - visibleCount})`}</a>`
+  const contextSiblings = isContext && storedRepos && storedRepos.length
+    ? storedRepos.filter((r) => !(r.git_repo === run.git_repo && (r.git_branch || "main") === (run.git_branch || "main")))
+    : [];
+  const contextCount = isContext ? Math.max(contextSiblings.length, Math.max(0, repoList.length - 1)) : 0;
+  const contextChip = isContext
+    ? ` <span class="cu-chip context">${contextCount > 0 ? `+${contextCount} context` : "context"}</span>`
     : "";
-  const repoCell = repoList.length
-    ? visibleRepos + hiddenRepos
-    : isMulti ? "<i>Combined repos</i>" : "";
+  let repoCell = "";
+  if (isContext) {
+    const focalText = run.git_repo ? `<strong>Focal:</strong> ${esc(shortName(run.git_repo).replace(/\.git$/, ""))} @ ${esc(run.git_branch || "main")}` : "";
+    const ctxNames = contextSiblings.map((r) => esc(shortName(r.git_repo).replace(/\.git$/, ""))).join(", ");
+    const ctxText = ctxNames ? `<br/><strong>Context:</strong> ${ctxNames}` : "";
+    repoCell = `${focalText}${ctxText}`;
+  } else {
+    const visibleCount = isMulti ? 1 : 2;
+    const visibleRepos = repoList.slice(0, visibleCount).join("<br/>");
+    const hiddenRepos = repoList.length > visibleCount
+      ? `<span class="cu-repo-overflow" style="display:none">${repoList.slice(visibleCount).map((r) => "<br/>" + r).join("")}</span>`
+        + `<br/><a href="#" class="cu-repo-toggle" data-total="${repoList.length}" style="font-size:0.8rem">${isMulti ? `Show all (${repoList.length})` : `More (${repoList.length - visibleCount})`}</a>`
+      : "";
+    repoCell = repoList.length
+      ? visibleRepos + hiddenRepos
+      : isMulti ? "<i>Combined repos</i>" : "";
+  }
   const inProgress = run.status === "Running" || run.status === "Pending";
   const stageLabel = inProgress
     ? (run.current_stage || (run.status === "Pending" ? "Queued" : "Starting…"))
     : "";
   const stageHtml = stageLabel ? renderStageStepper(stageLabel, run.start_time) : "";
   const titleHtml = succeeded
-    ? `<button type="button" class="cu-run-title-btn" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-project-slug="${esc(projectSlug)}">${esc(title)}</button>`
-    : `<span class="cu-index-title">${esc(title)}</span>`;
+    ? `<button type="button" class="cu-run-title-btn" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-project-slug="${esc(projectSlug)}" data-scan-mode="${esc(scanMode)}">${esc(title)}</button>${contextChip}`
+    : `<span class="cu-index-title">${esc(title)}</span>${contextChip}`;
   return `<tr class="cu-run-row">
     <td>
       <div style="display:flex;align-items:center;gap:0.75rem">
-        <input type="radio" name="selected-run" class="cu-radio cu-run-select" aria-label="Select run ${esc(title)}" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-title="${esc(title)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-multi-repo="${isMulti}" data-project-slug="${esc(projectSlug)}" data-succeeded="${succeeded}"/>
+        <input type="radio" name="selected-run" class="cu-radio cu-run-select" aria-label="Select run ${esc(title)}" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-title="${esc(title)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-multi-repo="${isMulti}" data-project-slug="${esc(projectSlug)}" data-scan-mode="${esc(scanMode)}" data-succeeded="${succeeded}"/>
         <div>
           ${titleHtml}
           <div class="cu-index-owner" style="font-size:0.8rem">${esc(run.name || "")}</div>
@@ -1309,7 +1379,7 @@ function runListCard(run) {
     <td><div class="cu-run-repo-cell${stageHtml ? " has-stage" : ""}"><span class="cu-job-dot ${esc(run.status)}" aria-hidden="true"></span><div class="cu-run-repo-info"><span class="cu-muted" style="font-size:0.85rem">${repoCell}</span>${stageHtml}</div></div></td>
     <td><span class="cu-chip ${succeeded ? "indexed" : (run.status === "Failed" || run.status === "Cancelled") ? "failed" : ""}">${esc(run.status)}</span></td>
     <td><span class="cu-muted" style="font-size:0.8rem">${started}</span></td>
-    <td style="text-align:center">${succeeded ? `<button type="button" class="cu-btn-icon cu-run-chat" aria-label="Explore code for ${esc(title)}" data-git-repo="${esc(run.git_repo || '')}" data-git-branch="${esc(run.git_branch || '')}" data-multi-repo="${isMulti}" data-project-slug="${esc(projectSlug)}" data-run-title="${esc(title)}" data-run-name="${esc(run.name || '')}" data-tooltip="Explore code"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>` : ""}</td>
+    <td style="text-align:center">${succeeded ? `<button type="button" class="cu-btn-icon cu-run-chat" aria-label="Explore code for ${esc(title)}" data-git-repo="${esc(run.git_repo || '')}" data-git-branch="${esc(run.git_branch || '')}" data-multi-repo="${isMulti}" data-project-slug="${esc(projectSlug)}" data-scan-mode="${esc(scanMode)}" data-run-title="${esc(title)}" data-run-name="${esc(run.name || '')}" data-tooltip="Explore code"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>` : ""}</td>
   </tr>`;
 }
 
@@ -1353,6 +1423,7 @@ function applySelectedRunControls(cb) {
     btn.dataset.gitBranch = selected ? cb.dataset.gitBranch : "";
     btn.dataset.multiRepo = selected ? (cb.dataset.multiRepo || "false") : "false";
     btn.dataset.projectSlug = selected ? (cb.dataset.projectSlug || "") : "";
+    btn.dataset.scanMode = selected ? (cb.dataset.scanMode || "") : "";
   }
   updateRunSelectionNote(selected ? cb : null);
 }
@@ -1381,7 +1452,7 @@ function bindRunCards(container) {
     btn.addEventListener("click", async () => {
       btn.disabled = true;
       try {
-        await openReport(btn.dataset.runId, btn.dataset.runName, btn.dataset.gitRepo, btn.dataset.gitBranch, btn.dataset.projectSlug || "");
+        await openReport(btn.dataset.runId, btn.dataset.runName, btn.dataset.gitRepo, btn.dataset.gitBranch, btn.dataset.projectSlug || "", btn.dataset.scanMode || "");
       } catch (e) {
         banner(String(e.message || e), true);
       } finally {
@@ -1877,7 +1948,7 @@ async function load() {
       btn.disabled = true;
       btn.innerHTML = `<svg style="animation:cu-spin 1s linear infinite" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg> View Report`;
       try {
-        await openReport(btn.dataset.runId, btn.dataset.runName, btn.dataset.gitRepo, btn.dataset.gitBranch, btn.dataset.projectSlug || "");
+        await openReport(btn.dataset.runId, btn.dataset.runName, btn.dataset.gitRepo, btn.dataset.gitBranch, btn.dataset.projectSlug || "", btn.dataset.scanMode || "");
       } catch (e) {
         banner(String(e.message || e), true);
       } finally {
@@ -1899,6 +1970,8 @@ async function load() {
             btn.dataset.gitRepo || "",
             btn.dataset.gitBranch || "",
             btn.dataset.projectSlug || "",
+            btn.dataset.multiRepo === "true",
+            btn.dataset.scanMode || "",
           )
         );
         const report = snap.analysis_report;
@@ -1935,6 +2008,8 @@ async function load() {
             btn.dataset.gitRepo || "",
             btn.dataset.gitBranch || "",
             btn.dataset.projectSlug || "",
+            btn.dataset.multiRepo === "true",
+            btn.dataset.scanMode || "",
           )
         );
         const report = snap.analysis_report;
@@ -2214,9 +2289,12 @@ $("run-rerun").onclick = () => {
   if (isBusy()) return;
   const btn = $("run-rerun");
   if (!btn.dataset.runId) return;
-  // Reset radio to default
+  const isContext = btn.dataset.scanMode === "single-repo-with-context";
   const scratchRadio = document.querySelector('input[name="rerun-mode"][value="scratch"]');
+  const reportRadio = document.querySelector('input[name="rerun-mode"][value="report"]');
   if (scratchRadio) { scratchRadio.checked = true; scratchRadio.dispatchEvent(new Event("change")); }
+  if (reportRadio) reportRadio.disabled = isContext;
+  if ($("rerun-context-note")) $("rerun-context-note").classList.toggle("hidden", !isContext);
   openDialog($("rerun-modal"), $("rerun-cancel"), btn);
 };
 // Radio change handler
@@ -2241,9 +2319,10 @@ document.addEventListener("keydown", (e) => {
 });
 // Rerun confirm handler
 $("rerun-confirm").onclick = async () => {
-  const mode = document.querySelector('input[name="rerun-mode"]:checked').value;
-  closeRerunModal(false);
   const btn = $("run-rerun");
+  const isContext = btn.dataset.scanMode === "single-repo-with-context";
+  const mode = isContext ? "scratch" : document.querySelector('input[name="rerun-mode"]:checked').value;
+  closeRerunModal(false);
   const runId = btn.dataset.runId;
   const gitRepo = btn.dataset.gitRepo;
   const gitBranch = btn.dataset.gitBranch;
@@ -2252,13 +2331,31 @@ $("rerun-confirm").onclick = async () => {
   const origContent = btn.innerHTML;
   btn.disabled = true;
   btn.innerHTML = `<svg aria-hidden="true" style="animation:cu-spin 1s linear infinite" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg> Re-run`;
-  const label = mode === "scratch" ? "Re-running from scratch" : "Re-running analysis";
-  const statusMsg = mode === "scratch" ? "Submitting full re-run job…" : "Submitting analysis-only job…";
+  const label = isContext
+    ? "Re-running context scan"
+    : mode === "scratch" ? "Re-running from scratch" : "Re-running analysis";
+  const statusMsg = isContext
+    ? "Submitting full context scan…"
+    : mode === "scratch" ? "Submitting full re-run job…" : "Submitting analysis-only job…";
   setThinking({ kind: "pipeline", label, status: statusMsg });
   try {
-    const body = { repos: gitRepo ? [{ git_repo: gitRepo, git_branch: gitBranch }] : [] };
-    if (projectSlug) body.project_slug = projectSlug;
-    if (mode === "report") body.pipeline_run_id = runId;
+    const matchedRun = state.allRuns.find((r) => r.run_id === runId);
+    let body;
+    if (isContext) {
+      const runRepos = (matchedRun?.repos && matchedRun.repos.length >= 2)
+        ? matchedRun.repos
+        : (gitRepo ? [{ git_repo: gitRepo, git_branch: gitBranch || "main" }] : []);
+      body = {
+        scan_mode: "single-repo-with-context",
+        focal_repo: { git_repo: gitRepo, git_branch: gitBranch || "main" },
+        repos: runRepos,
+      };
+      if (projectSlug) body.project_slug = projectSlug;
+    } else {
+      body = { repos: gitRepo ? [{ git_repo: gitRepo, git_branch: gitBranch }] : [] };
+      if (projectSlug) body.project_slug = projectSlug;
+      if (mode === "report") body.pipeline_run_id = runId;
+    }
     const result = await api("/api/v2/pipelines", { method: "POST", body: JSON.stringify(body) });
     state.runPage = 0;
     setThinking({ kind: "pipeline", label, status: `Pipeline started (${result.job_id})` });
@@ -2426,6 +2523,73 @@ $("add-custom").onclick = async () => {
 function closeAnalyzeModal(restoreFocus = true) {
   closeDialog($("analyze-modal"), restoreFocus);
 }
+
+function renderAnalyzeModalState(selected) {
+  const multi = selected.length > 1;
+  const isContext = multi && state.analyzeMode === "single-repo-with-context";
+  const modeGroup = $("analyze-mode-group");
+  const focalGroup = $("focal-repo-group");
+  const focalList = $("focal-repo-list");
+  const overwriteNote = $("analyze-overwrite-note");
+
+  if (modeGroup) modeGroup.classList.toggle("hidden", !multi);
+  if (focalGroup) focalGroup.classList.toggle("hidden", !isContext);
+
+  if (multi && !selected.some((r) => repoKey(r) === state.focalRepoKey)) {
+    state.focalRepoKey = repoKey(selected[0]);
+  }
+
+  if (isContext && focalList) {
+    focalList.innerHTML = selected.map((r) => {
+      const key = repoKey(r);
+      const checked = key === state.focalRepoKey;
+      const name = shortName(r.git_repo).replace(/\.git$/, "");
+      const chip = checked
+        ? '<span class="cu-chip default">Focal</span>'
+        : '<span class="cu-chip">Context</span>';
+      return `<label class="cu-focal-row">
+        <span class="cu-focal-row-left">
+          <input type="radio" class="cu-radio" name="analyze-focal" value="${esc(key)}" ${checked ? "checked" : ""} />
+          <span class="cu-focal-row-name">${esc(name)} <span class="cu-muted" style="font-size:0.78rem">@ ${esc(r.git_branch)}</span></span>
+        </span>
+        ${chip}
+      </label>`;
+    }).join("");
+    focalList.querySelectorAll('input[name="analyze-focal"]').forEach((inp) => {
+      inp.addEventListener("change", () => {
+        state.focalRepoKey = inp.value;
+        renderAnalyzeModalState(selectedRepos());
+      });
+    });
+  }
+
+  if (overwriteNote) {
+    if (isContext) {
+      const focal = selected.find((r) => repoKey(r) === state.focalRepoKey) || selected[0];
+      const focalName = `${shortName(focal.git_repo).replace(/\.git$/, "")} @ ${focal.git_branch}`;
+      overwriteNote.textContent =
+        `Generates 2 reports (Focal Migration Report + Ecosystem Overview) from 1 shared index and replaces any prior plain single-repo report for ${focalName}.`;
+      overwriteNote.classList.remove("hidden");
+    } else {
+      overwriteNote.textContent = "";
+      overwriteNote.classList.add("hidden");
+    }
+  }
+
+  $("start-analysis").textContent = !multi
+    ? "Start Analysis"
+    : isContext
+      ? "Start Context Analysis"
+      : "Start Multi-Repo Comparison";
+}
+
+document.querySelectorAll('input[name="analyze-mode"]').forEach((radio) => {
+  radio.addEventListener("change", () => {
+    state.analyzeMode = radio.value;
+    renderAnalyzeModalState(selectedRepos());
+  });
+});
+
 $("open-analyze").onclick = () => {
   if (isBusy()) return;
   const selected = selectedRepos();
@@ -2436,6 +2600,10 @@ $("open-analyze").onclick = () => {
   }
   $("analyze-selection").innerHTML = `<strong>Selected:</strong> ${selected.map((r) => `${esc(shortName(r.git_repo))} @ ${esc(r.git_branch)}`).join(", ")}`;
   if (selected.length > 1) {
+    state.analyzeMode = "single-repo-with-context";
+    state.focalRepoKey = repoKey(selected[0]);
+    const ctxRadio = document.querySelector('input[name="analyze-mode"][value="single-repo-with-context"]');
+    if (ctxRadio) ctxRadio.checked = true;
     $("project-slug-group").classList.remove("hidden");
     const defaultSlug = selected
       .slice(0, 3)
@@ -2446,6 +2614,7 @@ $("open-analyze").onclick = () => {
     $("project-slug-group").classList.add("hidden");
     $("project-slug-input").value = "";
   }
+  renderAnalyzeModalState(selected);
   openDialog($("analyze-modal"), selected.length > 1 ? $("project-slug-input") : $("start-analysis"), $("open-analyze"));
 };
 $("analyze-modal-close").onclick = () => closeAnalyzeModal();
@@ -2457,15 +2626,23 @@ document.addEventListener("keydown", (e) => {
 });
 $("start-analysis").onclick = async () => {
   const projectSlug = $("project-slug-input").value.trim();
+  const submittedRepos = selectedRepos();
+  const isContext = submittedRepos.length > 1 && state.analyzeMode === "single-repo-with-context";
+  const focal = isContext
+    ? (submittedRepos.find((r) => repoKey(r) === state.focalRepoKey) || submittedRepos[0])
+    : null;
   closeAnalyzeModal(false);
   $("report-viewer-title").textContent = "";
   $("report-viewer-subtitle").textContent = "";
   $("report-viewer-content").innerHTML = "";
   setThinking({ kind: "pipeline", label: "Running pipeline", status: "Submitting indexing job…" });
   try {
-    const submittedRepos = selectedRepos();
     const payload = { repos: submittedRepos };
     if (submittedRepos.length > 1 && projectSlug) payload.project_slug = projectSlug;
+    if (isContext && focal) {
+      payload.scan_mode = "single-repo-with-context";
+      payload.focal_repo = { git_repo: focal.git_repo, git_branch: focal.git_branch || "main" };
+    }
     const result = await api("/api/v2/pipelines", { method: "POST", body: JSON.stringify(payload) });
     state.runPage = 0;
     setThinking({ kind: "pipeline", label: "Running pipeline", status: `Pipeline started (${result.job_id})` });
