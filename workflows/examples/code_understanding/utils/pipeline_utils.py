@@ -1,5 +1,6 @@
 import os
 import re
+from urllib.parse import urlparse
 
 
 def uses_jupyter_runtime():
@@ -113,10 +114,102 @@ def patch_mlflow_session_forwarded_token() -> None:
     _MLFLOW_SESSION_PATCHED = True
 
 
+MAX_GIT_SLUG_LEN = 200
+_MAX_REPO_PREFIX_LEN = 150
+_CLEAN_BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _fnv1a_32_hex(text: str) -> str:
+    # Matches ui/static/app.js fnv1a32Hex so frontend and backend derive identical slugs.
+    hash_val = 0x811C9DC5
+    for byte in text.encode("utf-8"):
+        hash_val = ((hash_val ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return f"{hash_val:08x}"
+
+
+def _is_clean_branch_segment(branch: str, max_len: int) -> bool:
+    return (
+        bool(branch)
+        and len(branch) <= max_len
+        and bool(_CLEAN_BRANCH_RE.fullmatch(branch))
+        and ".." not in branch
+        and not branch.startswith(".")
+        and not branch.endswith(".")
+    )
+
+
+def format_branch_slug(
+    branch: str | None,
+    max_len: int = MAX_GIT_SLUG_LEN,
+    default_branch: str = "master",
+) -> str:
+    """Formats a Git branch into a single-segment, collision-resistant slug component."""
+    raw = ("" if branch is None else str(branch)).strip() or default_branch
+    if _is_clean_branch_segment(raw, max_len):
+        return raw
+
+    digest = _fnv1a_32_hex(raw)
+    if max_len <= len(digest):
+        return digest[: max(1, max_len)]
+
+    stem_budget = max(0, max_len - len(digest) - 1)
+    safe_chars = re.sub(r"[^A-Za-z0-9._-]", "-", raw)
+    collapsed_dots = re.sub(r"\.{2,}", ".", safe_chars).strip(".")
+    stem = collapsed_dots[:stem_budget].rstrip(".")
+    return f"{stem}-{digest}" if stem else digest
+
+
+def extract_git_owner_and_repo(git_url: str) -> tuple[str, str]:
+    path = urlparse(git_url.strip()).path.strip("/")
+    parts = path.removesuffix(".git").split("/")
+    if len(parts) < 2:
+        raise ValueError(f"Could not extract owner and repo from URL: {git_url}")
+    return (parts[-2], parts[-1])
+
+
+def _format_repo_prefix(raw_prefix: str) -> str:
+    if len(raw_prefix) <= _MAX_REPO_PREFIX_LEN:
+        return raw_prefix
+    trimmed = raw_prefix[:140].rstrip(".")
+    return f"{trimmed}-{_fnv1a_32_hex(raw_prefix)}-"
+
+
+def generate_slug_from_repo(repo_url: str, repo_branch: str | None = "master") -> str:
+    owner, repo_name = extract_git_owner_and_repo(repo_url)
+    prefix = _format_repo_prefix(f"{owner}-{repo_name}-")
+    branch_budget = MAX_GIT_SLUG_LEN - len(prefix)
+    return f"{prefix}{format_branch_slug(repo_branch, max_len=branch_budget, default_branch='master')}"
+
+
+def safe_repo_slug(repo_url: str, repo_branch: str | None = "main") -> str:
+    """Derives a repository slug, falling back to the repo name for single-segment URLs."""
+    cleaned_url = (repo_url or "").strip()
+    if not cleaned_url:
+        return ""
+    branch = ("" if repo_branch is None else str(repo_branch)).strip() or "main"
+    try:
+        from utils.code_utils import generate_slug_from_repo as _code_slug
+
+        return _code_slug(cleaned_url, branch)
+    except Exception:
+        pass
+    try:
+        return generate_slug_from_repo(cleaned_url, branch)
+    except ValueError:
+        path = urlparse(cleaned_url).path.strip("/").removesuffix(".git")
+        parts = [part for part in path.split("/") if part]
+        if not parts:
+            return ""
+        prefix = _format_repo_prefix(f"{parts[-1]}-")
+        branch_budget = MAX_GIT_SLUG_LEN - len(prefix)
+        return f"{prefix}{format_branch_slug(branch, max_len=branch_budget, default_branch='main')}"
+
+
 def sanitize_slug(value: str | None) -> str:
     """Sanitizes a project slug or workspace identifier to URL/path-safe characters."""
-    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", (value or "").strip().lower()).strip("-")
-    return cleaned[:120]
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "-", (value or "").strip().lower())
+    cleaned = re.sub(r"\.{2,}", ".", cleaned).strip(".-")
+    return cleaned[:120].rstrip(".-")
 
 
 def resolve_mlflow_prefix(namespace: str | None = None, workspace: str | None = None) -> str:
@@ -152,16 +245,12 @@ def generate_multi_repo_slug(repo_list: list[dict] | None = None, project_slug: 
     parts = []
     for item in repo_list:
         if isinstance(item, dict) and item.get("git_repo"):
-            repo_url = item["git_repo"].rstrip("/").removesuffix(".git")
-            short_name = repo_url.split("/")[-1]
-            if not short_name:
-                from utils.code_utils import generate_slug_from_repo
-
-                short_name = generate_slug_from_repo(
-                    item["git_repo"], item.get("git_branch", "main")
-                )
-            branch = item.get("git_branch", "main")
-            parts.append(sanitize_slug(f"{short_name}-{branch}"))
+            branch = (item.get("git_branch") or "main").strip() or "main"
+            repo_url = item["git_repo"].strip().rstrip("/").removesuffix(".git")
+            short_name = repo_url.split("/")[-1] or generate_slug_from_repo(item["git_repo"], branch)
+            branch_budget = max(16, 118 - len(short_name))
+            branch_slug = format_branch_slug(branch, max_len=branch_budget, default_branch="main")
+            parts.append(sanitize_slug(f"{short_name}-{branch_slug}"))
     parts = sorted(filter(None, parts))
     if not parts:
         return "multi-repo"

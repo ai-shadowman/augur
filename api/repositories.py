@@ -40,6 +40,10 @@ class UpdateReposRequest(BaseModel):
 
 
 def _serialize_repo_item(r: RepoItem) -> dict[str, str]:
+    repo_url = r.git_repo.strip()
+    if not repo_url:
+        raise HTTPException(status_code=422, detail="git_repo is required.")
+    branch = (r.git_branch or "main").strip() or "main"
     username = (r.git_username or "").strip()
     token = (r.git_token or "").strip()
     if (r.git_username is not None or r.git_token is not None) and not token:
@@ -47,7 +51,7 @@ def _serialize_repo_item(r: RepoItem) -> dict[str, str]:
             status_code=422,
             detail="git_token is required for private repositories.",
         )
-    item: dict[str, str] = {"git_repo": r.git_repo, "git_branch": r.git_branch}
+    item: dict[str, str] = {"git_repo": repo_url, "git_branch": branch}
     if token:
         item["git_username"] = username
         item["git_token"] = token

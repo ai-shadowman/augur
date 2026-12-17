@@ -517,6 +517,8 @@ class TestUIStaticAndTemplates(unittest.TestCase):
         html = html_path.read_text(encoding="utf-8")
         js = js_path.read_text(encoding="utf-8")
         self.assertIn('id="ns-select"', html)
+        self.assertIn("<title>Augur</title>", html)
+        self.assertIn('<span class="cu-brand-title">Augur</span>', html)
         self.assertNotIn('id="ws-row"', html)
         self.assertNotIn('id="ws-select"', html)
         self.assertIn('id="project-slug-group"', html)
@@ -669,6 +671,15 @@ class TestUIStaticAndTemplates(unittest.TestCase):
         dist_idx = plugin_df.index("COPY --from=build")
         self.assertLess(pkg_idx, src_idx)
         self.assertLess(nginx_idx, dist_idx)
+
+        dockerignore_lines = [
+            line.strip()
+            for line in (_REPO_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertIn("!ui/static/*.png", dockerignore_lines)
+        if "*.png" in dockerignore_lines:
+            self.assertLess(dockerignore_lines.index("*.png"), dockerignore_lines.index("!ui/static/*.png"))
 
 
 class TestEvaluatorImprovements(unittest.TestCase):
@@ -1537,6 +1548,22 @@ class TestReviewFixesAndFastAPIRoutes(unittest.TestCase):
         self.assertIn("- delete", rbac_yaml)
         self.assertNotIn("- update", rbac_yaml)
         self.assertNotIn("- patch", rbac_yaml)
+
+        self.assertEqual(
+            api_repositories._serialize_repo_item(
+                api_repositories.RepoItem(
+                    git_repo="  https://github.com/org/repo  ",
+                    git_branch="  rj/bl15.1/redhat  ",
+                )
+            ),
+            {"git_repo": "https://github.com/org/repo", "git_branch": "rj/bl15.1/redhat"},
+        )
+        self.assertEqual(
+            api_repositories._serialize_repo_item(
+                api_repositories.RepoItem(git_repo="https://github.com/org/repo", git_branch="   ")
+            ),
+            {"git_repo": "https://github.com/org/repo", "git_branch": "main"},
+        )
 
         base = [
             {"git_repo": "https://github.com/kfrankli/northpolesouthern-timetable", "git_branch": "main"},

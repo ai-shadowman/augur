@@ -42,8 +42,8 @@ def submit_pipeline_run(
     catalog_entries: list[dict[str, str]] = []
     public_repos: list[dict[str, str]] = []
     for r in repos:
-        branch = r.get("git_branch") or git_branch
-        pub = {"git_repo": r["git_repo"], "git_branch": branch}
+        branch = (r.get("git_branch") or git_branch or "main").strip() or "main"
+        pub = {"git_repo": r["git_repo"].strip(), "git_branch": branch}
         public_repos.append(pub)
         tok = (r.get("git_token") or "").strip()
         catalog_entries.append(

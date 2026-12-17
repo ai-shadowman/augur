@@ -78,6 +78,7 @@ const state = {
   deleting: null,
   animateLatest: false, allRuns: [], runPage: 0, selectedRunId: null,
   runsRefreshTimer: null,
+  modelPricing: [], modelPricingDefaults: null, modelPricingLoaded: false, editingPricingModel: null,
   namespace: (() => { try { return sessionStorage.getItem("cu-namespace") || ""; } catch { return ""; } })(),
 };
 
@@ -384,16 +385,86 @@ async function api(path, opts = {}) {
 function shortName(url) { return url.replace(/\/$/, "").split("/").pop(); }
 function repoKey(r) { return `${r.git_repo}|${r.git_branch}`; }
 function selectedRepos() { return state.repos.filter((r) => state.selected.has(repoKey(r))); }
-function gitSlug(url, branch) {
+const MAX_GIT_SLUG_LEN = 200;
+const MAX_REPO_PREFIX_LEN = 150;
+
+function fnv1a32Hex(str) {
+  // Matches utils/pipeline_utils.py _fnv1a_32_hex so UI index matching aligns with MLflow git_slug tags.
+  let encoded;
   try {
-    const path = new URL(url).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
-    const parts = path.split("/").filter(Boolean);
-    const name = parts.pop() || "repo";
-    const owner = parts.pop() || "";
-    return `${owner}-${name}-${branch}`.slice(0, 255);
+    encoded = encodeURIComponent(str);
   } catch {
-    return `${url}-${branch}`;
+    encoded = encodeURIComponent(String(str).replace(/[\uD800-\uDFFF]/g, "\uFFFD"));
   }
+  let hashVal = 0x811c9dc5;
+  for (let i = 0; i < encoded.length; i += 1) {
+    let byte;
+    if (encoded.charCodeAt(i) === 37) {
+      byte = parseInt(encoded.slice(i + 1, i + 3), 16);
+      i += 2;
+    } else {
+      byte = encoded.charCodeAt(i);
+    }
+    hashVal = Math.imul(hashVal ^ byte, 0x01000193) >>> 0;
+  }
+  return hashVal.toString(16).padStart(8, "0");
+}
+
+function isCleanBranchSegment(branch, maxLen) {
+  return (
+    branch.length > 0
+    && branch.length <= maxLen
+    && /^[A-Za-z0-9._-]+$/.test(branch)
+    && !branch.includes("..")
+    && !branch.startsWith(".")
+    && !branch.endsWith(".")
+  );
+}
+
+function formatBranchSlug(branch, maxLen = MAX_GIT_SLUG_LEN, defaultBranch = "master") {
+  const raw = (branch == null ? "" : String(branch)).trim() || defaultBranch;
+  if (isCleanBranchSegment(raw, maxLen)) return raw;
+
+  const digest = fnv1a32Hex(raw);
+  if (maxLen <= digest.length) return digest.slice(0, Math.max(1, maxLen));
+
+  const stemBudget = Math.max(0, maxLen - digest.length - 1);
+  const safeChars = raw.replace(/[^A-Za-z0-9._-]/g, "-");
+  const collapsedDots = safeChars.replace(/\.{2,}/g, ".").replace(/^\.+|\.+$/g, "");
+  const stem = collapsedDots.slice(0, stemBudget).replace(/\.+$/g, "");
+  return stem ? `${stem}-${digest}` : digest;
+}
+
+function formatRepoPrefix(rawPrefix) {
+  if (rawPrefix.length <= MAX_REPO_PREFIX_LEN) return rawPrefix;
+  const trimmed = rawPrefix.slice(0, 140).replace(/\.+$/g, "");
+  return `${trimmed}-${fnv1a32Hex(rawPrefix)}-`;
+}
+
+function gitSlug(url, branch = "master") {
+  const trimmed = String(url || "").trim();
+  if (!trimmed) return "";
+
+  let rawPath = trimmed;
+  try {
+    rawPath = new URL(trimmed).pathname;
+  } catch {
+    rawPath = trimmed;
+  }
+
+  const cleanPath = rawPath.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  const parts = cleanPath.split("/");
+  if (parts.length >= 2) {
+    const owner = parts[parts.length - 2];
+    const repoName = parts[parts.length - 1];
+    const prefix = formatRepoPrefix(`${owner}-${repoName}-`);
+    return `${prefix}${formatBranchSlug(branch, MAX_GIT_SLUG_LEN - prefix.length, "master")}`;
+  }
+
+  const singleName = parts[0] || "";
+  if (!singleName) return "";
+  const prefix = formatRepoPrefix(`${singleName}-`);
+  return `${prefix}${formatBranchSlug(branch, MAX_GIT_SLUG_LEN - prefix.length, "main")}`;
 }
 function prettyRelativeDate(iso) {
   if (!iso) return "";
@@ -421,17 +492,213 @@ function prettyDate(iso) {
 }
 function showTab(name) {
   const highlightTab = name === "analysis" ? "runs" : name;
-  document.querySelectorAll(".cu-nav-item").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === highlightTab);
+  document.querySelectorAll(".cu-nav-item").forEach((navButton) => {
+    navButton.classList.toggle("active", navButton.dataset.tab === highlightTab);
   });
-  ["repos", "runs", "analysis"].forEach((tab) => {
-    $("tab-" + tab).classList.toggle("hidden", tab !== name);
+  ["repos", "runs", "analysis", "pricing"].forEach((tabName) => {
+    const tabElement = $("tab-" + tabName);
+    if (tabElement) tabElement.classList.toggle("hidden", tabName !== name);
   });
   if (name === "analysis") {
-    const el = $("tab-analysis");
-    el.classList.remove("cu-animate-in");
-    void el.offsetWidth;
-    el.classList.add("cu-animate-in");
+    const analysisTab = $("tab-analysis");
+    analysisTab.classList.remove("cu-animate-in");
+    void analysisTab.offsetWidth;
+    analysisTab.classList.add("cu-animate-in");
+  }
+  if (name === "pricing" && !state.modelPricingLoaded) {
+    loadModelPricing();
+  }
+}
+
+function formatUsdPer1M(amount) {
+  const numericAmount = Number(amount ?? 0);
+  if (!isFinite(numericAmount)) return "$0.00";
+  return "$" + numericAmount.toFixed(4).replace(/(\.\d{2})0+$/, "$1").replace(/(\.\d{2}\d*?[1-9])0+$/, "$1");
+}
+
+function pricingSourceChip(entry) {
+  if (entry.source === "custom") return '<span class="cu-chip indexed">Custom</span>';
+  if (entry.source === "override") return '<span class="cu-chip uploaded">Overridden</span>';
+  if (entry.source === "env") return '<span class="cu-chip default">Env Override</span>';
+  return '<span class="cu-chip">Built-in</span>';
+}
+
+function renderModelPricing() {
+  const pricingTableBody = $("pricing-list");
+  if (!pricingTableBody) return;
+  const searchQuery = ($("pricing-search")?.value || "").trim().toLowerCase();
+  const categoryFilter = ($("pricing-category")?.value || "all").trim().toLowerCase();
+
+  if (state.modelPricingDefaults && $("pricing-defaults-note")) {
+    const chatDefaults = state.modelPricingDefaults.chat || { input_per_1m: 2.0, output_per_1m: 8.0 };
+    const embeddingDefaults = state.modelPricingDefaults.embedding || { input_per_1m: 0.2, output_per_1m: 0.0 };
+    $("pricing-defaults-note").textContent =
+      `Unmatched model fallback — Chat: ${formatUsdPer1M(chatDefaults.input_per_1m)} input / ${formatUsdPer1M(chatDefaults.output_per_1m)} output per 1M · ` +
+      `Embedding: ${formatUsdPer1M(embeddingDefaults.input_per_1m)} input per 1M (${state.modelPricing.length} models in catalog)`;
+  }
+
+  const filteredModels = (state.modelPricing || []).filter((item) => {
+    if (categoryFilter !== "all" && item.category !== categoryFilter) return false;
+    if (!searchQuery) return true;
+    const aliasesText = (item.aliases || []).join(" ").toLowerCase();
+    return (
+      String(item.model || "").toLowerCase().includes(searchQuery)
+      || String(item.provider || "").toLowerCase().includes(searchQuery)
+      || aliasesText.includes(searchQuery)
+    );
+  });
+
+  if (!filteredModels.length) {
+    pricingTableBody.innerHTML = `<tr><td colspan="6" class="cu-muted" style="padding:0.75rem 0.9rem">No matching models found.</td></tr>`;
+    return;
+  }
+
+  pricingTableBody.innerHTML = filteredModels.map((item) => {
+    const aliasSummary = item.aliases && item.aliases.length
+      ? ` · aliases: ${item.aliases.slice(0, 3).join(", ")}${item.aliases.length > 3 ? ` (+${item.aliases.length - 3})` : ""}`
+      : "";
+    const editButtonAttributes = item.source === "env"
+      ? ' disabled title="Managed by MODEL_PRICING_OVERRIDES or MODEL_PRICING_FILE"'
+      : "";
+    const actionButtonHtml = item.source === "override"
+      ? `<button type="button" class="cu-pricing-reset" data-model="${esc(item.model)}" title="Reset to built-in default (${formatUsdPer1M(item.builtin_input_per_1m)} / ${formatUsdPer1M(item.builtin_output_per_1m)})">Reset</button>`
+      : item.source === "custom"
+        ? `<button type="button" class="cu-pricing-delete" data-model="${esc(item.model)}" title="Delete custom model">Delete</button>`
+        : "";
+    return `<tr>
+      <td>
+        <span class="cu-index-title">${esc(item.model)}</span>
+        <div class="cu-index-owner">${esc(item.provider || "Custom")}${esc(aliasSummary)}</div>
+      </td>
+      <td><span class="cu-chip">${esc(item.category === "embedding" ? "Embedding" : "Chat")}</span></td>
+      <td><strong>${esc(formatUsdPer1M(item.input_per_1m))}</strong></td>
+      <td>${item.category === "embedding" && Number(item.output_per_1m) === 0 ? '<span class="cu-muted">—</span>' : `<strong>${esc(formatUsdPer1M(item.output_per_1m))}</strong>`}</td>
+      <td>${pricingSourceChip(item)}</td>
+      <td>
+        <div class="cu-run-list-actions">
+          <button type="button" class="cu-pricing-edit" data-model="${esc(item.model)}"${editButtonAttributes}>Edit</button>
+          ${actionButtonHtml}
+        </div>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function loadModelPricing() {
+  try {
+    const catalogResponse = await api("/api/v2/model-pricing");
+    state.modelPricing = Array.isArray(catalogResponse.models) ? catalogResponse.models : [];
+    state.modelPricingDefaults = catalogResponse.defaults || null;
+    state.modelPricingLoaded = true;
+    renderModelPricing();
+  } catch (error) {
+    banner(String(error.message || error), true);
+  }
+}
+
+function openPricingModal(existingEntry = null) {
+  state.editingPricingModel = existingEntry ? existingEntry.model : null;
+  $("pricing-error").classList.add("hidden");
+  $("pricing-error").textContent = "";
+  if (existingEntry) {
+    $("pricing-modal-title").textContent = "Edit Model Pricing";
+    $("pricing-model-id").value = existingEntry.model || "";
+    $("pricing-model-id").disabled = true;
+    $("pricing-provider").value = existingEntry.provider || "";
+    $("pricing-type").value = existingEntry.category === "embedding" ? "embedding" : "chat";
+    $("pricing-input").value = String(existingEntry.input_per_1m ?? 0);
+    $("pricing-output").value = String(existingEntry.output_per_1m ?? 0);
+    $("pricing-aliases").value = (existingEntry.aliases || []).join(", ");
+  } else {
+    $("pricing-modal-title").textContent = "Add / Override Model Pricing";
+    $("pricing-model-id").value = "";
+    $("pricing-model-id").disabled = false;
+    $("pricing-provider").value = "";
+    $("pricing-type").value = "chat";
+    $("pricing-input").value = "";
+    $("pricing-output").value = "";
+    $("pricing-aliases").value = "";
+  }
+  $("pricing-modal").classList.remove("hidden");
+  ($("pricing-model-id").disabled ? $("pricing-input") : $("pricing-model-id")).focus();
+}
+
+function closePricingModal() {
+  $("pricing-modal").classList.add("hidden");
+  $("pricing-model-id").disabled = false;
+  $("pricing-error").classList.add("hidden");
+  $("pricing-error").textContent = "";
+  state.editingPricingModel = null;
+}
+
+async function saveModelPricing() {
+  const saveButton = $("pricing-save");
+  if (saveButton.disabled) return;
+  const model = (state.editingPricingModel || $("pricing-model-id").value || "").trim();
+  const provider = ($("pricing-provider").value || "").trim() || "Custom";
+  const category = ($("pricing-type").value || "chat").trim().toLowerCase();
+  const rawInput = ($("pricing-input").value || "").trim();
+  const rawOutput = ($("pricing-output").value || "").trim();
+  const aliases = ($("pricing-aliases").value || "")
+    .split(",")
+    .map((alias) => alias.trim())
+    .filter(Boolean);
+
+  if (!model) {
+    $("pricing-error").textContent = "Model ID is required.";
+    $("pricing-error").classList.remove("hidden");
+    return;
+  }
+  const inputPer1M = rawInput === "" ? NaN : Number(rawInput);
+  if (!isFinite(inputPer1M) || inputPer1M < 0) {
+    $("pricing-error").textContent = "Input cost per 1M tokens must be a number >= 0.";
+    $("pricing-error").classList.remove("hidden");
+    return;
+  }
+  const outputPer1M = rawOutput === "" && category === "embedding" ? 0 : (rawOutput === "" ? NaN : Number(rawOutput));
+  if (!isFinite(outputPer1M) || outputPer1M < 0) {
+    $("pricing-error").textContent = "Output cost per 1M tokens must be a number >= 0.";
+    $("pricing-error").classList.remove("hidden");
+    return;
+  }
+
+  $("pricing-error").classList.add("hidden");
+  saveButton.disabled = true;
+  try {
+    const updatedCatalog = await api("/api/v2/model-pricing", {
+      method: "POST",
+      body: JSON.stringify({
+        model,
+        provider,
+        category,
+        input_per_1m: inputPer1M,
+        output_per_1m: outputPer1M,
+        aliases,
+      }),
+    });
+    state.modelPricing = Array.isArray(updatedCatalog.models) ? updatedCatalog.models : [];
+    state.modelPricingDefaults = updatedCatalog.defaults || state.modelPricingDefaults;
+    state.modelPricingLoaded = true;
+    closePricingModal();
+    renderModelPricing();
+  } catch (error) {
+    $("pricing-error").textContent = String(error.message || error);
+    $("pricing-error").classList.remove("hidden");
+  } finally {
+    saveButton.disabled = false;
+  }
+}
+
+async function removeOrResetModelPricing(modelId) {
+  if (!modelId) return;
+  try {
+    const queryParams = new URLSearchParams({ model: modelId });
+    const updatedCatalog = await api(`/api/v2/model-pricing?${queryParams.toString()}`, { method: "DELETE" });
+    state.modelPricing = Array.isArray(updatedCatalog.models) ? updatedCatalog.models : [];
+    state.modelPricingDefaults = updatedCatalog.defaults || state.modelPricingDefaults;
+    renderModelPricing();
+  } catch (error) {
+    banner(String(error.message || error), true);
   }
 }
 
@@ -1724,10 +1991,34 @@ $("delete-run-confirm").addEventListener("click", async () => {
   ($("run-list").querySelector(".cu-run-select") || $("runs-heading"))?.focus();
   await pending;
 });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("add-repo-modal").classList.contains("hidden")) closeAddRepo();
-  if (e.key === "Escape" && !$("delete-repo-modal").classList.contains("hidden")) closeDeleteRepoModal();
-  if (e.key === "Escape" && !$("delete-run-modal").classList.contains("hidden")) closeDeleteRunModal();
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("add-repo-modal").classList.contains("hidden")) closeAddRepo();
+  if (event.key === "Escape" && !$("delete-repo-modal").classList.contains("hidden")) closeDeleteRepoModal();
+  if (event.key === "Escape" && !$("delete-run-modal").classList.contains("hidden")) closeDeleteRunModal();
+  if (event.key === "Escape" && !$("pricing-modal").classList.contains("hidden")) closePricingModal();
+});
+$("open-add-pricing").onclick = () => openPricingModal(null);
+$("pricing-close").onclick = closePricingModal;
+$("pricing-cancel").onclick = closePricingModal;
+$("pricing-save").onclick = saveModelPricing;
+$("pricing-modal").addEventListener("click", (event) => { if (event.target === $("pricing-modal")) closePricingModal(); });
+$("pricing-search").addEventListener("input", renderModelPricing);
+$("pricing-category").addEventListener("change", renderModelPricing);
+$("pricing-type").addEventListener("change", () => {
+  if ($("pricing-type").value === "embedding" && !$("pricing-output").value) {
+    $("pricing-output").value = "0";
+  }
+});
+$("pricing-list").addEventListener("click", (event) => {
+  const actionButton = event.target?.closest?.("button[data-model]");
+  if (!actionButton || actionButton.disabled) return;
+  const modelId = actionButton.dataset.model;
+  if (actionButton.classList.contains("cu-pricing-edit")) {
+    const entry = state.modelPricing.find((modelEntry) => modelEntry.model === modelId);
+    if (entry) openPricingModal(entry);
+  } else if (actionButton.classList.contains("cu-pricing-reset") || actionButton.classList.contains("cu-pricing-delete")) {
+    removeOrResetModelPricing(modelId);
+  }
 });
 $("add-custom").onclick = async () => {
   const btn = $("add-custom");
@@ -1853,7 +2144,11 @@ async function commitNamespace() {
     try { sessionStorage.setItem("cu-namespace", ns); } catch {}
     state.runPage = 0;
     state.selectedRunId = null;
+    state.modelPricingLoaded = false;
     await load();
+    if (!$("tab-pricing").classList.contains("hidden")) {
+      await loadModelPricing();
+    }
   } catch (e) {
     await load(); // revert displayed value to server state before showing error
     banner(String(e.message || e), true);

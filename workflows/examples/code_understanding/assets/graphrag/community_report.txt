@@ -12,8 +12,8 @@ Never convert names to uppercase or any other case.
 
 # Repository Identification
 
-If the community contains an entity of type "repository", you MUST extract its full git URL
-from that entity's description and include it at the very start of the SUMMARY section in
+If the community contains an entity of type "repository" whose URL matches the authoritative
+repository arguments, copy that supplied URL at the very start of the SUMMARY section in
 the following form:
 
   Repository: <full git url>
@@ -124,8 +124,8 @@ Never convert names to uppercase or any other case.
 - WRONG: COM.ACME.PAYMENTSERVICE, GETPAYMENT, USERCONTROLLER, PAYMENTSERVICE
 - CORRECT: com.acme.PaymentService, getPayment, UserController, PaymentService
 
-IMPORTANT: If any entity in the community is of type "repository", include its full git URL
-at the start of the summary in the form "Repository: <git_url>".
+IMPORTANT: Include repository URLs only from the authoritative repository arguments,
+at the start of the summary in the form "Repository: <git_url>". Never infer another URL.
 
 IMPORTANT: All JSON string values must be plain text only. Do not use markdown formatting
 (**, *, __, ~~, etc.) or HTML tags (<strong>, <em>, <br>, etc.) inside any JSON string value.

@@ -49,6 +49,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 from starlette.middleware.base import BaseHTTPMiddleware  # noqa: E402
 
+from api.model_pricing import router as model_pricing_router  # noqa: E402
 from api.pipelines import router as pipelines_router  # noqa: E402
 from api.queries import router as queries_router  # noqa: E402
 from api.repositories import router as repositories_router  # noqa: E402
@@ -186,7 +187,15 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = _frame_ancestors_csp()
-        if path in ("/", "/index.html", "/static/index.html", "/static/app.js"):
+        if path in (
+            "/",
+            "/index.html",
+            "/favicon.ico",
+            "/static/index.html",
+            "/static/app.js",
+            "/static/augur-logo.png",
+            "/static/favicon.png",
+        ):
             for hdr, val in _NO_CACHE_HEADERS.items():
                 response.headers[hdr] = val
         return response
@@ -203,6 +212,7 @@ app.add_middleware(
 app.include_router(pipelines_router)
 app.include_router(queries_router)
 app.include_router(repositories_router)
+app.include_router(model_pricing_router)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -216,6 +226,11 @@ def index() -> FileResponse:
         STATIC_DIR / "index.html",
         headers=_NO_CACHE_HEADERS,
     )
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> FileResponse:
+    return FileResponse(STATIC_DIR / "favicon.png", media_type="image/png", headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/healthz", tags=["meta"])

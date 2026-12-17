@@ -56,6 +56,12 @@ class TestMlflowTiming(unittest.TestCase):
         context.__exit__.return_value = False
         return context
 
+    def test_explicit_run_repository_lookup_does_not_fall_back_to_current_arguments(self):
+        with patch.object(self.loader, "_get_absolute_artifact_uris", return_value=[]), \
+             patch.object(self.loader, "_download_and_merge_enrichments", return_value=None), \
+             patch.dict(os.environ, {"GIT_REPO_LIST_CONTENTS": '[{"git_repo":"current-run-only"}]'}):
+            self.assertEqual(self.loader.load_run_repos(run_id="original-run"), [])
+
     def events(self):
         return [json.loads(line.split("AUGUR_TIMING ", 1)[1])
                 for line in self.output.getvalue().splitlines() if "AUGUR_TIMING " in line]

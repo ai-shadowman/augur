@@ -172,15 +172,19 @@ class Corpus:
     def keys(self) -> set[str]:
         return {f.key for f in self.files}
 
-    def by_key(self) -> dict[str, CorpusFile]:
-        return {f.key: f for f in self.files}
+    def by_key(self, scoped: bool = False) -> dict[str, CorpusFile]:
+        return {(f"{f.git_slug.lower()}::{f.key}" if scoped else f.key): f
+                for f in self.files}
 
     def by_document_id(self) -> dict[str, CorpusFile]:
         """Documents keyed by GraphRAG's id, for tracing an entity to its file."""
         return {f.document_id: f for f in self.files if f.document_id}
 
-    def package_prefixes(self) -> set[str]:
+    def package_prefixes(self, scoped: bool = False) -> set[str]:
         """Directories proved to exist by the paths that were indexed."""
+        if scoped:
+            return {f"{f.git_slug.lower()}::{p}"
+                    for f in self.files for p in prefixes_of([f.key])}
         return prefixes_of(self.keys)
 
     def _majority(self, attribute: str) -> str | None:
@@ -279,28 +283,29 @@ def from_documents(documents) -> Corpus:
         if "id" in documents
         else [None] * len(documents)
     )
-    by_key_idx: dict[str, int] = {}
-    sidecar_keys: set[str] = set()
+    by_key_idx: dict[tuple[str, str], int] = {}
+    sidecar_keys: set[tuple[str, str]] = set()
     for title, document_id, text in zip(titles, ids, documents["text"], strict=False):
         parsed = parse_header(text)
         if parsed is None:
             corpus.unparsed.append(title)
             continue
         entry = replace(parsed, document_id=document_id)
+        key = (entry.git_slug.lower(), entry.key)
         is_sidecar = str(title).endswith("_metadata.txt") or HEADER.search(str(text)[:1024]) is None
-        if entry.key in by_key_idx:
-            idx = by_key_idx[entry.key]
-            if not is_sidecar and entry.key in sidecar_keys:
+        if key in by_key_idx:
+            idx = by_key_idx[key]
+            if not is_sidecar and key in sidecar_keys:
                 corpus.files[idx] = entry
-                sidecar_keys.discard(entry.key)
+                sidecar_keys.discard(key)
             elif is_sidecar:
                 continue
             else:
                 corpus.files.append(entry)
             continue
-        by_key_idx[entry.key] = len(corpus.files)
+        by_key_idx[key] = len(corpus.files)
         if is_sidecar:
-            sidecar_keys.add(entry.key)
+            sidecar_keys.add(key)
         corpus.files.append(entry)
 
     if corpus.unparsed:

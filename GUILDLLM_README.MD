@@ -170,9 +170,10 @@ Given metrics across all tested concurrency levels $C = \{c_1, c_2, \dots, c_k\}
   - Saves `benchmark_results.json` and `durations.json` to candidate workspace directories (`target`, `source`, and repository slug subdirectories) and uploads durations to MLflow.
 
 ### Stage 1: Synthetic Data Generation (`SDG_LLM_MAX_CONCURRENCY`)
-- In [`generate_code_and_meta()`](workflows/examples/code_understanding/pipelines/base/data_generation.py):
-  - Reads `max_concurrency = int(os.getenv("SDG_LLM_MAX_CONCURRENCY", "10"))`.
-  - Passes `max_concurrency` directly into SDG Hub's `flow.generate(dataset, max_concurrency=max_concurrency)`.
+- In [`get_parsed_code_metadata()`](workflows/examples/code_understanding/pipelines/base/data_generation.py):
+  - Reads `SDG_LLM_MAX_CONCURRENCY` (default `10`), `SDG_LLM_TIMEOUT` (default `600` seconds), and `SDG_LLM_NUM_RETRIES` (default `10`), passing concurrency to SDG Hub's `flow.generate(...)`.
+  - Leaves `max_tokens` unset by default so vLLM can use the context remaining after each input prompt. Set optional `SDG_LLM_MAX_TOKENS` to a positive integer for gateways requiring an explicit output limit. Blank, non-positive, and comment-only values leave the limit unset; inline `#` comments are stripped.
+  - Strips legacy `max_tokens`, `best_of`, and `top_k` keys from downloaded flow YAML before loading it, including stale MLflow assets.
 
 ### Stage 2: GraphRAG Indexing (`GRAPHRAG_CONCURRENT_REQUESTS`)
 - In [`generate_graphrag_index()`](workflows/examples/code_understanding/pipelines/base/indexing.py):
@@ -196,7 +197,7 @@ To ensure `benchmark_results.json` and other telemetry files (`durations.json`, 
 
 ## 5. Configuration & Environment Variables
 
-All GuideLLM settings are configured at the bottom of [`.env.template`](.env.template) and `.env`:
+GuideLLM benchmarking and Stage 1 / Stage 2 LLM tuning settings are configured in [`.env.template`](.env.template) and `.env`:
 
 | Variable | Default | Description |
 | :--- | :---: | :--- |
@@ -210,7 +211,12 @@ All GuideLLM settings are configured at the bottom of [`.env.template`](.env.tem
 | `GUIDELLM_MODEL` | *(fallback)* | Optional override for target model ID (falls back to `GRAPHRAG_LLM_ID` / `CODE_LLM_ID`). |
 | `GUIDELLM_API_KEY` | *(fallback)* | Optional override for target API token (falls back to `GRAPHRAG_LLM_TOKEN` / `CODE_LLM_TOKEN`). |
 | `SDG_LLM_MAX_CONCURRENCY` | `10` | Max concurrent LLM requests during Data Generation (auto-tuned when benchmark runs). |
+| `SDG_LLM_TIMEOUT` | `600` | Per-request timeout in seconds for Stage 1 code/config metadata extraction. |
+| `SDG_LLM_NUM_RETRIES` | `10` | LiteLLM retry count per request during Stage 1 metadata extraction. |
+| `SDG_LLM_MAX_TOKENS` | *(unset)* | Optional Stage 1 output-token limit per file. Leave unset on vLLM; set a positive integer such as `8192` for gateways that need an explicit cap. |
 | `GRAPHRAG_CONCURRENT_REQUESTS` | `25` | Max concurrent LLM requests during GraphRAG Indexing (auto-tuned when benchmark runs). |
+
+> **OpenShift / Kubeflow Secret note:** Keep comments on separate lines in `.env` for `oc create secret generic --from-env-file` compatibility. After adding a new key such as `SDG_LLM_MAX_TOKENS`, run `make apply-secrets` followed by `make upload-pipelines` so compiled pipeline components receive it.
 
 ---
 
