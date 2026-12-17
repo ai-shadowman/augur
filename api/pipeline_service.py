@@ -39,7 +39,12 @@ def _build_benchmark_kfp_params(llm_benchmark: dict[str, Any] | None) -> dict[st
     if enabled:
         levels = str(llm_benchmark.get("concurrency_levels") or "").strip()
         if levels:
-            out["guidellm_concurrency_levels"] = levels
+            parts = [p.strip() for p in levels.split(",")]
+            if any(not p or not p.isdigit() or int(p) <= 0 for p in parts):
+                raise ValueError(
+                    "concurrency_levels must be a comma-separated list of positive integers (e.g. '1,2,4,8')."
+                )
+            out["guidellm_concurrency_levels"] = ",".join(parts)
         for src_key, dst_key in (
             ("max_seconds", "guidellm_max_seconds"),
             ("max_requests", "guidellm_max_requests"),

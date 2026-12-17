@@ -165,6 +165,17 @@ class TestSingleRepoWithContextApi(unittest.TestCase):
         self.assertEqual(captured["params"]["graphrag_concurrent_requests"], 16)
         self.assertNotIn("guidellm_concurrency_levels", captured["params"])
 
+    def test_llm_benchmark_config_validates_concurrency_levels(self):
+        from api.pipeline_service import _build_benchmark_kfp_params
+
+        params = _build_benchmark_kfp_params({"run_llm_benchmark": True, "concurrency_levels": " 1, 2, 4 , 8 "})
+        self.assertEqual(params["guidellm_concurrency_levels"], "1,2,4,8")
+        self.assertNotIn("guidellm_concurrency_levels", _build_benchmark_kfp_params({"run_llm_benchmark": True, "concurrency_levels": ""}))
+
+        for bad in ("abc", "1, 2, -5", "0,4", "1,,4"):
+            with self.assertRaises(ValueError):
+                _build_benchmark_kfp_params({"run_llm_benchmark": True, "concurrency_levels": bad})
+
 
 if __name__ == "__main__":
     unittest.main()

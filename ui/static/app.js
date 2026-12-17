@@ -2398,6 +2398,8 @@ function renderBenchmarkBox(prefix) {
 function readBenchmarkPayload(prefix) {
   const cb = $(`${prefix}-bench-enabled`);
   if (!cb) return null;
+  const d = state.benchmarkDefaults || {};
+  const defaultEnabled = d.run_llm_benchmark !== false;
   const enabled = Boolean(cb.checked);
   const posInt = (id) => {
     const raw = ($(id)?.value || "").trim();
@@ -2406,22 +2408,38 @@ function readBenchmarkPayload(prefix) {
     return Number.isFinite(n) && n > 0 ? n : null;
   };
   if (enabled) {
-    const cfg = { run_llm_benchmark: true };
     const levels = ($(`${prefix}-bench-levels`)?.value || "").trim();
-    if (levels) cfg.concurrency_levels = levels;
     const sec = posInt(`${prefix}-bench-seconds`);
     const req = posInt(`${prefix}-bench-requests`);
     const pt = posInt(`${prefix}-bench-prompt`);
     const ot = posInt(`${prefix}-bench-output`);
+    const defaultLevels = String(d.concurrency_levels || "1,2,4,8,16,20,25,32,40,50").trim();
+    const unchanged = (
+      defaultEnabled === true
+      && (!levels || levels === defaultLevels)
+      && (sec === null || sec === Number(d.max_seconds ?? 20))
+      && (req === null || req === Number(d.max_requests ?? 16))
+      && (pt === null || pt === Number(d.prompt_tokens ?? 512))
+      && (ot === null || ot === Number(d.output_tokens ?? 256))
+    );
+    if (unchanged) return null;
+    const cfg = { run_llm_benchmark: true };
+    if (levels) cfg.concurrency_levels = levels;
     if (sec) cfg.max_seconds = sec;
     if (req) cfg.max_requests = req;
     if (pt) cfg.prompt_tokens = pt;
     if (ot) cfg.output_tokens = ot;
     return cfg;
   }
-  const cfg = { run_llm_benchmark: false };
   const sdg = posInt(`${prefix}-bench-sdg`);
   const gr = posInt(`${prefix}-bench-graphrag`);
+  const unchanged = (
+    defaultEnabled === false
+    && sdg === (d.sdg_llm_max_concurrency ?? null)
+    && gr === (d.graphrag_concurrent_requests ?? null)
+  );
+  if (unchanged) return null;
+  const cfg = { run_llm_benchmark: false };
   if (sdg) cfg.sdg_llm_max_concurrency = sdg;
   if (gr) cfg.graphrag_concurrent_requests = gr;
   return cfg;

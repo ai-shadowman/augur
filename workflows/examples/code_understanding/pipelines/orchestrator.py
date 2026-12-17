@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from kfp import dsl
 from utils.kubeflow_utils import compile_all_and_exit, setup_logging
+from utils.llm_benchmark import apply_benchmark_env_overrides
 from utils.pipeline_utils import uses_kfp
 from utils.repo_catalog import SCAN_MODE
 
@@ -33,34 +34,6 @@ else:
 ##############################################################################
 # Pipeline definitions
 ##############################################################################
-
-def _apply_local_benchmark_env(
-    run_llm_benchmark: str = "",
-    guidellm_concurrency_levels: str = "",
-    guidellm_max_seconds: int = 0,
-    guidellm_max_requests: int = 0,
-    guidellm_prompt_tokens: int = 0,
-    guidellm_output_tokens: int = 0,
-    sdg_llm_max_concurrency: int = 0,
-    graphrag_concurrent_requests: int = 0,
-):
-    if run_llm_benchmark and str(run_llm_benchmark).strip():
-        os.environ["RUN_LLM_BENCHMARK"] = str(run_llm_benchmark).strip().lower()
-    if guidellm_concurrency_levels and str(guidellm_concurrency_levels).strip():
-        os.environ["GUIDELLM_CONCURRENCY_LEVELS"] = str(guidellm_concurrency_levels).strip()
-    if guidellm_max_seconds and int(guidellm_max_seconds) > 0:
-        os.environ["GUIDELLM_MAX_SECONDS"] = str(int(guidellm_max_seconds))
-    if guidellm_max_requests and int(guidellm_max_requests) > 0:
-        os.environ["GUIDELLM_MAX_REQUESTS"] = str(int(guidellm_max_requests))
-    if guidellm_prompt_tokens and int(guidellm_prompt_tokens) > 0:
-        os.environ["GUIDELLM_PROMPT_TOKENS"] = str(int(guidellm_prompt_tokens))
-    if guidellm_output_tokens and int(guidellm_output_tokens) > 0:
-        os.environ["GUIDELLM_OUTPUT_TOKENS"] = str(int(guidellm_output_tokens))
-    if sdg_llm_max_concurrency and int(sdg_llm_max_concurrency) > 0:
-        os.environ["SDG_LLM_MAX_CONCURRENCY"] = str(int(sdg_llm_max_concurrency))
-    if graphrag_concurrent_requests and int(graphrag_concurrent_requests) > 0:
-        os.environ["GRAPHRAG_CONCURRENT_REQUESTS"] = str(int(graphrag_concurrent_requests))
-
 
 @dsl.pipeline(name="single-repo-pipeline")
 def single_repo_pipeline(
@@ -98,7 +71,6 @@ def single_repo_pipeline(
             guidellm_prompt_tokens=guidellm_prompt_tokens,
             guidellm_output_tokens=guidellm_output_tokens,
             sdg_llm_max_concurrency=sdg_llm_max_concurrency,
-            graphrag_concurrent_requests=graphrag_concurrent_requests,
         )
         indexing_task = IndexingPipeline.run(
             codebase_dir=data_generation_task.output,
@@ -122,7 +94,7 @@ def single_repo_pipeline(
 
         if project_workspace:
             os.environ["PROJECT_WORKSPACE"] = project_workspace
-        _apply_local_benchmark_env(
+        apply_benchmark_env_overrides(
             run_llm_benchmark=run_llm_benchmark,
             guidellm_concurrency_levels=guidellm_concurrency_levels,
             guidellm_max_seconds=guidellm_max_seconds,
@@ -130,7 +102,6 @@ def single_repo_pipeline(
             guidellm_prompt_tokens=guidellm_prompt_tokens,
             guidellm_output_tokens=guidellm_output_tokens,
             sdg_llm_max_concurrency=sdg_llm_max_concurrency,
-            graphrag_concurrent_requests=graphrag_concurrent_requests,
         )
 
         git_slug = generate_git_slug(git_repo, git_branch)
@@ -195,7 +166,6 @@ def multi_repo_pipeline(
             guidellm_prompt_tokens=guidellm_prompt_tokens,
             guidellm_output_tokens=guidellm_output_tokens,
             sdg_llm_max_concurrency=sdg_llm_max_concurrency,
-            graphrag_concurrent_requests=graphrag_concurrent_requests,
         )
         indexing_task = IndexingPipeline.run_multi_repo(
             parent_target_path=parent_target_path,
@@ -215,7 +185,7 @@ def multi_repo_pipeline(
     else:
         if project_workspace:
             os.environ["PROJECT_WORKSPACE"] = project_workspace
-        _apply_local_benchmark_env(
+        apply_benchmark_env_overrides(
             run_llm_benchmark=run_llm_benchmark,
             guidellm_concurrency_levels=guidellm_concurrency_levels,
             guidellm_max_seconds=guidellm_max_seconds,
@@ -223,7 +193,6 @@ def multi_repo_pipeline(
             guidellm_prompt_tokens=guidellm_prompt_tokens,
             guidellm_output_tokens=guidellm_output_tokens,
             sdg_llm_max_concurrency=sdg_llm_max_concurrency,
-            graphrag_concurrent_requests=graphrag_concurrent_requests,
         )
 
         git_repos = None
@@ -277,7 +246,6 @@ def single_repo_with_context_pipeline(
             guidellm_prompt_tokens=guidellm_prompt_tokens,
             guidellm_output_tokens=guidellm_output_tokens,
             sdg_llm_max_concurrency=sdg_llm_max_concurrency,
-            graphrag_concurrent_requests=graphrag_concurrent_requests,
         ).after(check)
         # One index of every listed repository, the focal imports of sibling code annotated;
         # the overview report and the focal report both read it.
@@ -309,7 +277,7 @@ def single_repo_with_context_pipeline(
     else:
         if project_workspace:
             os.environ["PROJECT_WORKSPACE"] = project_workspace
-        _apply_local_benchmark_env(
+        apply_benchmark_env_overrides(
             run_llm_benchmark=run_llm_benchmark,
             guidellm_concurrency_levels=guidellm_concurrency_levels,
             guidellm_max_seconds=guidellm_max_seconds,
@@ -317,7 +285,6 @@ def single_repo_with_context_pipeline(
             guidellm_prompt_tokens=guidellm_prompt_tokens,
             guidellm_output_tokens=guidellm_output_tokens,
             sdg_llm_max_concurrency=sdg_llm_max_concurrency,
-            graphrag_concurrent_requests=graphrag_concurrent_requests,
         )
 
         from utils.code_metrics_tracker import CodeMetricsTracker

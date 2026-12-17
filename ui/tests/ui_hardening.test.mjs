@@ -277,14 +277,19 @@ test("single-repo-with-context: openReport enables Ecosystem Overview tab and ma
   assert.match(app.$("report-viewer-content").innerHTML, /Focal Report/);
 });
 
-test("llm_benchmark: readBenchmarkPayload returns GuideLLM sweep when ON and manual overrides when OFF", async () => {
+test("llm_benchmark: readBenchmarkPayload omits unchanged defaults and sends overrides when modified or bypassed", async () => {
   const app = await createApp();
   app.$("analyze-bench-enabled").checked = true;
+  app.$("analyze-bench-levels").value = "1,2,4,8,16,20,25,32,40,50";
+  app.$("analyze-bench-seconds").value = "20";
+  app.$("analyze-bench-requests").value = "16";
+  app.$("analyze-bench-prompt").value = "512";
+  app.$("analyze-bench-output").value = "256";
+  assert.equal(app.readBenchmarkPayload("analyze"), null);
+
   app.$("analyze-bench-levels").value = "1,2,4,8";
   app.$("analyze-bench-seconds").value = "25";
   app.$("analyze-bench-requests").value = "12";
-  app.$("analyze-bench-prompt").value = "512";
-  app.$("analyze-bench-output").value = "256";
 
   assert.deepEqual(JSON.parse(JSON.stringify(app.readBenchmarkPayload("analyze"))), {
     run_llm_benchmark: true,
@@ -304,4 +309,57 @@ test("llm_benchmark: readBenchmarkPayload returns GuideLLM sweep when ON and man
     sdg_llm_max_concurrency: 18,
     graphrag_concurrent_requests: 22,
   });
+});
+
+test("re-run modal preserves context-mode repos/focal and omits benchmark on report-only re-run", async () => {
+  const posted = [];
+  const app = await createApp({
+    async custom(url, opts) {
+      if (url === "api/v2/pipelines" && opts.method === "POST") {
+        posted.push(JSON.parse(opts.body));
+        return { body: { job_id: `rerun-${posted.length}`, status: "SUBMITTED" } };
+      }
+      if (url.startsWith("api/v2/pipelines/runs/rerun-")) {
+        return { body: { job_id: "rerun-1", status: "running" } };
+      }
+      return null;
+    },
+  });
+
+  const ctxRepos = [
+    { git_repo: "https://github.com/org/billing-api", git_branch: "main" },
+    { git_repo: "https://github.com/org/shared-auth", git_branch: "main" },
+  ];
+  app.state.allRuns = [{
+    run_id: "ctx-run-9",
+    name: "single_repo_with_context_billing_20261216",
+    status: "Succeeded",
+    scan_mode: "single-repo-with-context",
+    git_repo: ctxRepos[0].git_repo,
+    git_branch: "main",
+    project_slug: "billing",
+    repos: ctxRepos,
+  }];
+
+  const rerunBtn = app.$("run-rerun");
+  rerunBtn.dataset = {
+    runId: "ctx-run-9",
+    gitRepo: ctxRepos[0].git_repo,
+    gitBranch: "main",
+    projectSlug: "billing",
+    scanMode: "single-repo-with-context",
+  };
+  rerunBtn.onclick();
+  assert.equal(app.$("rerun-context-note").classList.contains("hidden"), false);
+
+  app.$("rerun-bench-enabled").checked = false;
+  app.$("rerun-bench-sdg").value = "10";
+  await app.$("rerun-confirm").onclick();
+
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].scan_mode, "single-repo-with-context");
+  assert.deepEqual(posted[0].focal_repo, ctxRepos[0]);
+  assert.deepEqual(posted[0].repos, ctxRepos);
+  assert.equal(posted[0].pipeline_run_id, undefined);
+  assert.deepEqual(posted[0].llm_benchmark, { run_llm_benchmark: false, sdg_llm_max_concurrency: 10 });
 });
