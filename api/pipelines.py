@@ -52,6 +52,47 @@ class TriggerRepoEntry(RepoEntry):
     git_token: str | None = Field(default=None, description="Git token for private repository")
 
 
+class LlmBenchmarkConfig(BaseModel):
+    run_llm_benchmark: bool = Field(
+        default=True,
+        description="Run pre-pipeline GuideLLM concurrency benchmarking (RUN_LLM_BENCHMARK).",
+    )
+    concurrency_levels: str = Field(
+        default="",
+        description="Comma-separated concurrency levels to sweep (GUIDELLM_CONCURRENCY_LEVELS).",
+    )
+    max_seconds: int | None = Field(
+        default=None,
+        ge=1,
+        description="Max seconds per concurrency sweep profile (GUIDELLM_MAX_SECONDS).",
+    )
+    max_requests: int | None = Field(
+        default=None,
+        ge=1,
+        description="Max requests per concurrency sweep profile (GUIDELLM_MAX_REQUESTS).",
+    )
+    prompt_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description="Synthetic prompt token length for GuideLLM (GUIDELLM_PROMPT_TOKENS).",
+    )
+    output_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description="Synthetic output token length for GuideLLM (GUIDELLM_OUTPUT_TOKENS).",
+    )
+    sdg_llm_max_concurrency: int | None = Field(
+        default=None,
+        ge=1,
+        description="Manual Data Generation concurrency override when benchmark is bypassed (SDG_LLM_MAX_CONCURRENCY).",
+    )
+    graphrag_concurrent_requests: int | None = Field(
+        default=None,
+        ge=1,
+        description="Manual GraphRAG concurrency override when benchmark is bypassed (GRAPHRAG_CONCURRENT_REQUESTS).",
+    )
+
+
 class TriggerPipelineRequest(BaseModel):
     repos: list[TriggerRepoEntry] = Field(
         default_factory=list,
@@ -72,6 +113,10 @@ class TriggerPipelineRequest(BaseModel):
     focal_repo: RepoEntry | None = Field(
         default=None,
         description="Focal repository (must appear in repos) when scan_mode='single-repo-with-context'.",
+    )
+    llm_benchmark: LlmBenchmarkConfig | None = Field(
+        default=None,
+        description="Optional GuideLLM concurrency benchmarking and manual concurrency overrides.",
     )
 
 
@@ -211,6 +256,11 @@ def trigger_pipeline(
         if body.focal_repo is not None
         else None
     )
+    benchmark_dict = (
+        body.llm_benchmark.model_dump(exclude_none=True)
+        if body.llm_benchmark is not None
+        else None
+    )
     try:
         info = submit_pipeline_run(
             repo_dicts,
@@ -220,6 +270,7 @@ def trigger_pipeline(
             project_slug=body.project_slug,
             scan_mode=body.scan_mode,
             focal_repo=focal_dict,
+            llm_benchmark=benchmark_dict,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

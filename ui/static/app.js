@@ -83,6 +83,16 @@ const state = {
   runsRefreshTimer: null,
   activeTab: "repos", activeReport: null,
   analyzeMode: "single-repo-with-context", focalRepoKey: "",
+  benchmarkDefaults: {
+    run_llm_benchmark: true,
+    concurrency_levels: "1,2,4,8,16,20,25,32,40,50",
+    max_seconds: 20,
+    max_requests: 16,
+    prompt_tokens: 512,
+    output_tokens: 256,
+    sdg_llm_max_concurrency: null,
+    graphrag_concurrent_requests: null,
+  },
   modelPricing: [], modelPricingDefaults: null, modelPricingLoaded: false, editingPricingModel: null,
   namespace: (() => { try { return sessionStorage.getItem("cu-namespace") || ""; } catch { return ""; } })(),
 };
@@ -1919,6 +1929,9 @@ async function load() {
     if (loadSeq !== _loadSeq) return;
     const nsList = nsData.namespaces || [];
     const nsCurrent = nsData.current || status.namespace || "";
+    if (status.llm_benchmark_defaults && typeof status.llm_benchmark_defaults === "object") {
+      state.benchmarkDefaults = { ...state.benchmarkDefaults, ...status.llm_benchmark_defaults };
+    }
     $("status").className = "cu-status" + (status.ok ? "" : " warn");
     $("status").innerHTML = status.ok
       ? `<div>Connected${nsCurrent ? ` · ${esc(nsCurrent)}` : ""}</div>`
@@ -2285,6 +2298,135 @@ document.addEventListener("click", (e) => {
   if (!e.target?.closest?.("#run-export-dropdown")) closeExportMenu();
 });
 $("back-to-runs").onclick = () => showTab("runs");
+function renderBenchmarkBox(prefix) {
+  const box = $(`${prefix}-benchmark-box`);
+  if (!box) return;
+  const d = state.benchmarkDefaults || {};
+  const enabled = d.run_llm_benchmark !== false;
+  box.innerHTML = `
+    <label class="cu-bench-toggle-row" for="${prefix}-bench-enabled">
+      <input type="checkbox" class="cu-check" id="${prefix}-bench-enabled" ${enabled ? "checked" : ""} />
+      <div class="cu-bench-toggle-body">
+        <div class="cu-bench-toggle-head">
+          <span>Run LLM Benchmark</span>
+          <span id="${prefix}-bench-chip" class="cu-chip ${enabled ? "indexed" : "uploaded"}">${enabled ? "Auto-tune ON" : "Bypassed"}</span>
+        </div>
+        <p id="${prefix}-bench-helper" class="cu-bench-helper">${
+          enabled
+            ? "Runs GuideLLM pre-pipeline concurrency benchmarking to auto-tune SDG and GraphRAG concurrency."
+            : "Skips pre-pipeline GuideLLM benchmarking. Optionally set manual concurrency overrides below."
+        }</p>
+      </div>
+    </label>
+    <details id="${prefix}-bench-adv" class="cu-bench-adv${enabled ? "" : " hidden"}">
+      <summary>Advanced GuideLLM Settings (using .env defaults)</summary>
+      <div class="cu-bench-fields">
+        <div>
+          <label class="cu-bench-label" for="${prefix}-bench-levels">Concurrency Levels <code>(GUIDELLM_CONCURRENCY_LEVELS)</code></label>
+          <input class="cu-field" id="${prefix}-bench-levels" type="text" value="${esc(d.concurrency_levels || "1,2,4,8,16,20,25,32,40,50")}" />
+        </div>
+        <div class="cu-bench-grid">
+          <div>
+            <label class="cu-bench-label" for="${prefix}-bench-seconds">Max Seconds <code>(per profile)</code></label>
+            <input class="cu-field" id="${prefix}-bench-seconds" type="number" min="1" value="${esc(d.max_seconds ?? 20)}" />
+          </div>
+          <div>
+            <label class="cu-bench-label" for="${prefix}-bench-requests">Max Requests <code>(per profile)</code></label>
+            <input class="cu-field" id="${prefix}-bench-requests" type="number" min="1" value="${esc(d.max_requests ?? 16)}" />
+          </div>
+          <div>
+            <label class="cu-bench-label" for="${prefix}-bench-prompt">Prompt Tokens <code>(synthetic)</code></label>
+            <input class="cu-field" id="${prefix}-bench-prompt" type="number" min="1" value="${esc(d.prompt_tokens ?? 512)}" />
+          </div>
+          <div>
+            <label class="cu-bench-label" for="${prefix}-bench-output">Output Tokens <code>(synthetic)</code></label>
+            <input class="cu-field" id="${prefix}-bench-output" type="number" min="1" value="${esc(d.output_tokens ?? 256)}" />
+          </div>
+        </div>
+        <div class="cu-bench-reset-row">
+          <button type="button" class="cu-btn cu-btn-link" id="${prefix}-bench-reset" style="min-height:1.5rem;font-size:0.78rem;padding:0">Reset to .env defaults</button>
+        </div>
+      </div>
+    </details>
+    <div id="${prefix}-bench-manual" class="cu-bench-manual${enabled ? " hidden" : ""}">
+      <div style="font-size:0.78rem;font-weight:600">Manual Concurrency Overrides <span class="cu-muted" style="font-weight:400">(optional — blank uses cluster defaults)</span></div>
+      <div class="cu-bench-grid">
+        <div>
+          <label class="cu-bench-label" for="${prefix}-bench-sdg">Data Gen Concurrency<br/><code>SDG_LLM_MAX_CONCURRENCY</code></label>
+          <input class="cu-field" id="${prefix}-bench-sdg" type="number" min="1" placeholder="20" value="${d.sdg_llm_max_concurrency != null ? esc(d.sdg_llm_max_concurrency) : ""}" />
+        </div>
+        <div>
+          <label class="cu-bench-label" for="${prefix}-bench-graphrag">GraphRAG Concurrency<br/><code>GRAPHRAG_CONCURRENT_REQUESTS</code></label>
+          <input class="cu-field" id="${prefix}-bench-graphrag" type="number" min="1" placeholder="20" value="${d.graphrag_concurrent_requests != null ? esc(d.graphrag_concurrent_requests) : ""}" />
+        </div>
+      </div>
+    </div>`;
+
+  const syncToggle = () => {
+    const on = Boolean($(`${prefix}-bench-enabled`)?.checked);
+    const chip = $(`${prefix}-bench-chip`);
+    const helper = $(`${prefix}-bench-helper`);
+    const adv = $(`${prefix}-bench-adv`);
+    const manual = $(`${prefix}-bench-manual`);
+    if (chip) {
+      chip.textContent = on ? "Auto-tune ON" : "Bypassed";
+      chip.className = `cu-chip ${on ? "indexed" : "uploaded"}`;
+    }
+    if (helper) {
+      helper.textContent = on
+        ? "Runs GuideLLM pre-pipeline concurrency benchmarking to auto-tune SDG and GraphRAG concurrency."
+        : "Skips pre-pipeline GuideLLM benchmarking. Optionally set manual concurrency overrides below.";
+    }
+    if (adv) adv.classList.toggle("hidden", !on);
+    if (manual) manual.classList.toggle("hidden", on);
+  };
+
+  $(`${prefix}-bench-enabled`)?.addEventListener("change", syncToggle);
+  const resetBtn = $(`${prefix}-bench-reset`);
+  if (resetBtn) {
+    resetBtn.onclick = () => {
+      const def = state.benchmarkDefaults || {};
+      if ($(`${prefix}-bench-levels`)) $(`${prefix}-bench-levels`).value = def.concurrency_levels || "1,2,4,8,16,20,25,32,40,50";
+      if ($(`${prefix}-bench-seconds`)) $(`${prefix}-bench-seconds`).value = String(def.max_seconds ?? 20);
+      if ($(`${prefix}-bench-requests`)) $(`${prefix}-bench-requests`).value = String(def.max_requests ?? 16);
+      if ($(`${prefix}-bench-prompt`)) $(`${prefix}-bench-prompt`).value = String(def.prompt_tokens ?? 512);
+      if ($(`${prefix}-bench-output`)) $(`${prefix}-bench-output`).value = String(def.output_tokens ?? 256);
+    };
+  }
+}
+
+function readBenchmarkPayload(prefix) {
+  const cb = $(`${prefix}-bench-enabled`);
+  if (!cb) return null;
+  const enabled = Boolean(cb.checked);
+  const posInt = (id) => {
+    const raw = ($(id)?.value || "").trim();
+    if (!raw) return null;
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  if (enabled) {
+    const cfg = { run_llm_benchmark: true };
+    const levels = ($(`${prefix}-bench-levels`)?.value || "").trim();
+    if (levels) cfg.concurrency_levels = levels;
+    const sec = posInt(`${prefix}-bench-seconds`);
+    const req = posInt(`${prefix}-bench-requests`);
+    const pt = posInt(`${prefix}-bench-prompt`);
+    const ot = posInt(`${prefix}-bench-output`);
+    if (sec) cfg.max_seconds = sec;
+    if (req) cfg.max_requests = req;
+    if (pt) cfg.prompt_tokens = pt;
+    if (ot) cfg.output_tokens = ot;
+    return cfg;
+  }
+  const cfg = { run_llm_benchmark: false };
+  const sdg = posInt(`${prefix}-bench-sdg`);
+  const gr = posInt(`${prefix}-bench-graphrag`);
+  if (sdg) cfg.sdg_llm_max_concurrency = sdg;
+  if (gr) cfg.graphrag_concurrent_requests = gr;
+  return cfg;
+}
+
 $("run-rerun").onclick = () => {
   if (isBusy()) return;
   const btn = $("run-rerun");
@@ -2295,6 +2437,8 @@ $("run-rerun").onclick = () => {
   if (scratchRadio) { scratchRadio.checked = true; scratchRadio.dispatchEvent(new Event("change")); }
   if (reportRadio) reportRadio.disabled = isContext;
   if ($("rerun-context-note")) $("rerun-context-note").classList.toggle("hidden", !isContext);
+  renderBenchmarkBox("rerun");
+  if ($("rerun-benchmark-box")) $("rerun-benchmark-box").classList.remove("hidden");
   openDialog($("rerun-modal"), $("rerun-cancel"), btn);
 };
 // Radio change handler
@@ -2304,6 +2448,9 @@ document.querySelectorAll('input[name="rerun-mode"]').forEach((radio) => {
     $("rerun-description").textContent = mode === "scratch"
       ? "Regenerates the knowledge graph from scratch."
       : "Regenerates the analysis report only.";
+    if ($("rerun-benchmark-box")) {
+      $("rerun-benchmark-box").classList.toggle("hidden", mode !== "scratch");
+    }
   });
 });
 // Rerun modal close
@@ -2340,6 +2487,7 @@ $("rerun-confirm").onclick = async () => {
   setThinking({ kind: "pipeline", label, status: statusMsg });
   try {
     const matchedRun = state.allRuns.find((r) => r.run_id === runId);
+    const benchmarkCfg = mode === "scratch" ? readBenchmarkPayload("rerun") : null;
     let body;
     if (isContext) {
       const runRepos = (matchedRun?.repos && matchedRun.repos.length >= 2)
@@ -2356,6 +2504,7 @@ $("rerun-confirm").onclick = async () => {
       if (projectSlug) body.project_slug = projectSlug;
       if (mode === "report") body.pipeline_run_id = runId;
     }
+    if (benchmarkCfg) body.llm_benchmark = benchmarkCfg;
     const result = await api("/api/v2/pipelines", { method: "POST", body: JSON.stringify(body) });
     state.runPage = 0;
     setThinking({ kind: "pipeline", label, status: `Pipeline started (${result.job_id})` });
@@ -2615,6 +2764,7 @@ $("open-analyze").onclick = () => {
     $("project-slug-input").value = "";
   }
   renderAnalyzeModalState(selected);
+  renderBenchmarkBox("analyze");
   openDialog($("analyze-modal"), selected.length > 1 ? $("project-slug-input") : $("start-analysis"), $("open-analyze"));
 };
 $("analyze-modal-close").onclick = () => closeAnalyzeModal();
@@ -2631,6 +2781,7 @@ $("start-analysis").onclick = async () => {
   const focal = isContext
     ? (submittedRepos.find((r) => repoKey(r) === state.focalRepoKey) || submittedRepos[0])
     : null;
+  const benchmarkCfg = readBenchmarkPayload("analyze");
   closeAnalyzeModal(false);
   $("report-viewer-title").textContent = "";
   $("report-viewer-subtitle").textContent = "";
@@ -2643,6 +2794,7 @@ $("start-analysis").onclick = async () => {
       payload.scan_mode = "single-repo-with-context";
       payload.focal_repo = { git_repo: focal.git_repo, git_branch: focal.git_branch || "main" };
     }
+    if (benchmarkCfg) payload.llm_benchmark = benchmarkCfg;
     const result = await api("/api/v2/pipelines", { method: "POST", body: JSON.stringify(payload) });
     state.runPage = 0;
     setThinking({ kind: "pipeline", label: "Running pipeline", status: `Pipeline started (${result.job_id})` });

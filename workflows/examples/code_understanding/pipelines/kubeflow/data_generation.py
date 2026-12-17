@@ -27,11 +27,35 @@ def benchmark_llm_op(
     multi_repo: bool = False,
     pipeline_run_id: str = "",
     project_workspace: str = "",
+    run_llm_benchmark: str = "",
+    guidellm_concurrency_levels: str = "",
+    guidellm_max_seconds: int = 0,
+    guidellm_max_requests: int = 0,
+    guidellm_prompt_tokens: int = 0,
+    guidellm_output_tokens: int = 0,
+    sdg_llm_max_concurrency: int = 0,
+    graphrag_concurrent_requests: int = 0,
 ) -> int:
     """Benchmarks the configured LLM endpoint using GuideLLM to find the best concurrency setting."""
     import os
     if project_workspace:
         os.environ["PROJECT_WORKSPACE"] = project_workspace
+    if run_llm_benchmark and str(run_llm_benchmark).strip():
+        os.environ["RUN_LLM_BENCHMARK"] = str(run_llm_benchmark).strip().lower()
+    if guidellm_concurrency_levels and str(guidellm_concurrency_levels).strip():
+        os.environ["GUIDELLM_CONCURRENCY_LEVELS"] = str(guidellm_concurrency_levels).strip()
+    if guidellm_max_seconds and int(guidellm_max_seconds) > 0:
+        os.environ["GUIDELLM_MAX_SECONDS"] = str(int(guidellm_max_seconds))
+    if guidellm_max_requests and int(guidellm_max_requests) > 0:
+        os.environ["GUIDELLM_MAX_REQUESTS"] = str(int(guidellm_max_requests))
+    if guidellm_prompt_tokens and int(guidellm_prompt_tokens) > 0:
+        os.environ["GUIDELLM_PROMPT_TOKENS"] = str(int(guidellm_prompt_tokens))
+    if guidellm_output_tokens and int(guidellm_output_tokens) > 0:
+        os.environ["GUIDELLM_OUTPUT_TOKENS"] = str(int(guidellm_output_tokens))
+    if sdg_llm_max_concurrency and int(sdg_llm_max_concurrency) > 0:
+        os.environ["SDG_LLM_MAX_CONCURRENCY"] = str(int(sdg_llm_max_concurrency))
+    if graphrag_concurrent_requests and int(graphrag_concurrent_requests) > 0:
+        os.environ["GRAPHRAG_CONCURRENT_REQUESTS"] = str(int(graphrag_concurrent_requests))
     if pipeline_run_id:
         return 0
     from contextlib import nullcontext
@@ -486,6 +510,14 @@ def _run_pipeline(
     max_concurrency: int = 0,
     pipeline_run_id: str = "",
     project_workspace: str = "",
+    run_llm_benchmark: str = "",
+    guidellm_concurrency_levels: str = "",
+    guidellm_max_seconds: int = 0,
+    guidellm_max_requests: int = 0,
+    guidellm_prompt_tokens: int = 0,
+    guidellm_output_tokens: int = 0,
+    sdg_llm_max_concurrency: int = 0,
+    graphrag_concurrent_requests: int = 0,
 ) -> Dataset:
 
     bench = benchmark_llm_op(
@@ -495,6 +527,14 @@ def _run_pipeline(
         multi_repo=multi_repo,
         pipeline_run_id=pipeline_run_id,
         project_workspace=project_workspace,
+        run_llm_benchmark=run_llm_benchmark,
+        guidellm_concurrency_levels=guidellm_concurrency_levels,
+        guidellm_max_seconds=guidellm_max_seconds,
+        guidellm_max_requests=guidellm_max_requests,
+        guidellm_prompt_tokens=guidellm_prompt_tokens,
+        guidellm_output_tokens=guidellm_output_tokens,
+        sdg_llm_max_concurrency=sdg_llm_max_concurrency,
+        graphrag_concurrent_requests=graphrag_concurrent_requests,
     )
 
     prep = prepare_environment_op(
@@ -524,6 +564,14 @@ def _run_pipeline_multi_repo(
     pipeline_run_id: str = "",
     runnable_repos: str = "[]",
     project_workspace: str = "",
+    run_llm_benchmark: str = "",
+    guidellm_concurrency_levels: str = "",
+    guidellm_max_seconds: int = 0,
+    guidellm_max_requests: int = 0,
+    guidellm_prompt_tokens: int = 0,
+    guidellm_output_tokens: int = 0,
+    sdg_llm_max_concurrency: int = 0,
+    graphrag_concurrent_requests: int = 0,
 ):
     """Generates code metadata for all repositories in the asset-loader repo list."""
 
@@ -531,6 +579,14 @@ def _run_pipeline_multi_repo(
         multi_repo=True,
         pipeline_run_id=pipeline_run_id,
         project_workspace=project_workspace,
+        run_llm_benchmark=run_llm_benchmark,
+        guidellm_concurrency_levels=guidellm_concurrency_levels,
+        guidellm_max_seconds=guidellm_max_seconds,
+        guidellm_max_requests=guidellm_max_requests,
+        guidellm_prompt_tokens=guidellm_prompt_tokens,
+        guidellm_output_tokens=guidellm_output_tokens,
+        sdg_llm_max_concurrency=sdg_llm_max_concurrency,
+        graphrag_concurrent_requests=graphrag_concurrent_requests,
     )
     repo_list_task = get_repo_list_op(
         pipeline_run_id=pipeline_run_id,

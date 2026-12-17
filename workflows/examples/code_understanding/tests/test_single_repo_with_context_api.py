@@ -119,6 +119,52 @@ class TestSingleRepoWithContextApi(unittest.TestCase):
         self.assertEqual(res["overview_report"], "# Overview MD")
         self.assertEqual(res["scan_mode"], "single-repo-with-context")
 
+    def test_submit_pipeline_run_forwards_llm_benchmark_enabled_and_bypassed_params(self):
+        repo = [{"git_repo": "https://github.com/org/billing-api", "git_branch": "main"}]
+        captured = {}
+
+        def fake_trigger(pipeline_name, run_name, params, **kwargs):
+            captured["params"] = params
+            return SimpleNamespace(run_id="kfp-bench-1")
+
+        with patch("services.trigger_run.trigger_run", side_effect=fake_trigger), \
+             patch("services.update_repos.log_repos"):
+            submit_pipeline_run(
+                repos=repo,
+                llm_benchmark={
+                    "run_llm_benchmark": True,
+                    "concurrency_levels": "1,4,8,16",
+                    "max_seconds": 30,
+                    "max_requests": 24,
+                    "prompt_tokens": 1024,
+                    "output_tokens": 512,
+                },
+            )
+
+        self.assertEqual(captured["params"]["run_llm_benchmark"], "true")
+        self.assertEqual(captured["params"]["guidellm_concurrency_levels"], "1,4,8,16")
+        self.assertEqual(captured["params"]["guidellm_max_seconds"], 30)
+        self.assertEqual(captured["params"]["guidellm_max_requests"], 24)
+        self.assertEqual(captured["params"]["guidellm_prompt_tokens"], 1024)
+        self.assertEqual(captured["params"]["guidellm_output_tokens"], 512)
+        self.assertNotIn("sdg_llm_max_concurrency", captured["params"])
+
+        with patch("services.trigger_run.trigger_run", side_effect=fake_trigger), \
+             patch("services.update_repos.log_repos"):
+            submit_pipeline_run(
+                repos=repo,
+                llm_benchmark={
+                    "run_llm_benchmark": False,
+                    "sdg_llm_max_concurrency": 12,
+                    "graphrag_concurrent_requests": 16,
+                },
+            )
+
+        self.assertEqual(captured["params"]["run_llm_benchmark"], "false")
+        self.assertEqual(captured["params"]["sdg_llm_max_concurrency"], 12)
+        self.assertEqual(captured["params"]["graphrag_concurrent_requests"], 16)
+        self.assertNotIn("guidellm_concurrency_levels", captured["params"])
+
 
 if __name__ == "__main__":
     unittest.main()

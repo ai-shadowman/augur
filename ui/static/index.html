@@ -773,8 +773,87 @@
     .cu-focal-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
     .cu-report-tab:disabled { opacity: 0.5; cursor: not-allowed; }
     .cu-report-tab:disabled:hover { color: var(--cu-charcoal); }
+    .cu-bench-box {
+      border: 1px solid var(--cu-border);
+      border-radius: 6px;
+      background: var(--cu-surface-subtle);
+      padding: 0.75rem 0.85rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .cu-bench-toggle-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.55rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .cu-bench-toggle-row .cu-check { margin-top: 0.15rem; }
+    .cu-bench-toggle-body { flex: 1; min-width: 0; }
+    .cu-bench-toggle-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-weight: 600;
+      font-size: 0.88rem;
+    }
+    .cu-bench-helper {
+      margin: 0.2rem 0 0;
+      font-size: 0.78rem;
+      line-height: 1.4;
+      color: var(--cu-gray);
+    }
+    .cu-bench-adv {
+      border-top: 1px solid var(--cu-border-subtle);
+      padding-top: 0.55rem;
+    }
+    .cu-bench-adv summary {
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--cu-blue);
+      cursor: pointer;
+    }
+    .cu-bench-adv summary:hover { color: var(--cu-blue-hover); text-decoration: underline; }
+    .cu-bench-fields {
+      margin-top: 0.65rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.6rem;
+    }
+    .cu-bench-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.6rem;
+    }
+    .cu-bench-label {
+      display: block;
+      font-size: 0.76rem;
+      font-weight: 600;
+      margin-bottom: 0.2rem;
+    }
+    .cu-bench-label code {
+      font-weight: 400;
+      color: var(--cu-gray);
+      font-size: 0.72rem;
+    }
+    .cu-bench-box .cu-field {
+      min-height: 1.95rem;
+      padding: 0.28rem 0.5rem;
+      font-size: 0.82rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .cu-bench-manual {
+      border-top: 1px solid var(--cu-border-subtle);
+      padding-top: 0.6rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+    }
+    .cu-bench-reset-row { display: flex; justify-content: flex-end; }
     @media (max-width: 560px) {
-      .cu-mode-grid { grid-template-columns: 1fr; }
+      .cu-mode-grid, .cu-bench-grid { grid-template-columns: 1fr; }
     }
 
     .cu-custom {
@@ -1331,6 +1410,7 @@
           <input class="cu-field" id="project-slug-input" placeholder="e.g. billing-modernization (optional)" aria-describedby="project-slug-hint" />
           <span id="project-slug-hint" class="cu-muted" style="font-size:0.78rem">Labels the shared GraphRAG index and ecosystem overview report (letters, numbers, hyphens).</span>
         </div>
+        <div id="analyze-benchmark-box" class="cu-bench-box"></div>
         <div class="cu-alert-warning">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
           <div>
@@ -1386,7 +1466,7 @@
     </div>
   </div>
   <div id="rerun-modal" class="cu-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="rerun-title">
-    <div class="cu-modal">
+    <div class="cu-modal" style="width:min(30rem, 92vw)">
       <div class="cu-modal-header">
         <h3 id="rerun-title">Re-run Analysis</h3>
         <button type="button" class="cu-modal-close" id="rerun-close" aria-label="Close">&#x2715;</button>
@@ -1398,6 +1478,7 @@
         </div>
         <p id="rerun-description" class="cu-muted" style="margin:0">Regenerates the knowledge graph from scratch.</p>
         <div id="rerun-context-note" class="cu-note cu-note-info hidden" style="margin:0;font-size:0.82rem">Context mode requires a full scan; report-only re-runs are not supported.</div>
+        <div id="rerun-benchmark-box" class="cu-bench-box"></div>
       </div>
       <div class="cu-modal-footer">
         <button type="button" class="cu-btn cu-btn-link" id="rerun-cancel">Cancel</button>

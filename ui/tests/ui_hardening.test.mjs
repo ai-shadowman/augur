@@ -107,7 +107,7 @@ async function createApp(overrides = {}) {
   await flush(); await flush();
 
   const api = vm.runInContext(
-    "({ state, openChatSlider, closeChatSlider, sendQuestion, formatApiError, renderStageStepper, openDialog, closeDialog, runListCard, openReport, renderAnalyzeModalState, repoKey })",
+    "({ state, openChatSlider, closeChatSlider, sendQuestion, formatApiError, renderStageStepper, openDialog, closeDialog, runListCard, openReport, renderAnalyzeModalState, renderBenchmarkBox, readBenchmarkPayload, repoKey })",
     ctx,
   );
   return { ...api, $, shell, document, intervals };
@@ -275,4 +275,33 @@ test("single-repo-with-context: openReport enables Ecosystem Overview tab and ma
   assert.equal(app.$("report-tab-evaluation").disabled, true);
   assert.equal(app.$("report-tab-evaluation").textContent, "Evaluation (Skipped)");
   assert.match(app.$("report-viewer-content").innerHTML, /Focal Report/);
+});
+
+test("llm_benchmark: readBenchmarkPayload returns GuideLLM sweep when ON and manual overrides when OFF", async () => {
+  const app = await createApp();
+  app.$("analyze-bench-enabled").checked = true;
+  app.$("analyze-bench-levels").value = "1,2,4,8";
+  app.$("analyze-bench-seconds").value = "25";
+  app.$("analyze-bench-requests").value = "12";
+  app.$("analyze-bench-prompt").value = "512";
+  app.$("analyze-bench-output").value = "256";
+
+  assert.deepEqual(JSON.parse(JSON.stringify(app.readBenchmarkPayload("analyze"))), {
+    run_llm_benchmark: true,
+    concurrency_levels: "1,2,4,8",
+    max_seconds: 25,
+    max_requests: 12,
+    prompt_tokens: 512,
+    output_tokens: 256,
+  });
+
+  app.$("analyze-bench-enabled").checked = false;
+  app.$("analyze-bench-sdg").value = "18";
+  app.$("analyze-bench-graphrag").value = "22";
+
+  assert.deepEqual(JSON.parse(JSON.stringify(app.readBenchmarkPayload("analyze"))), {
+    run_llm_benchmark: false,
+    sdg_llm_max_concurrency: 18,
+    graphrag_concurrent_requests: 22,
+  });
 });

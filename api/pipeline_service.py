@@ -29,6 +29,34 @@ def _normalize_scan_mode(raw: str | None) -> str:
     return ""
 
 
+def _build_benchmark_kfp_params(llm_benchmark: dict[str, Any] | None) -> dict[str, Any]:
+    """Translate optional UI/API ``llm_benchmark`` config into KFP pipeline parameters."""
+    if not isinstance(llm_benchmark, dict):
+        return {}
+    out: dict[str, Any] = {}
+    enabled = bool(llm_benchmark.get("run_llm_benchmark", True))
+    out["run_llm_benchmark"] = "true" if enabled else "false"
+    if enabled:
+        levels = str(llm_benchmark.get("concurrency_levels") or "").strip()
+        if levels:
+            out["guidellm_concurrency_levels"] = levels
+        for src_key, dst_key in (
+            ("max_seconds", "guidellm_max_seconds"),
+            ("max_requests", "guidellm_max_requests"),
+            ("prompt_tokens", "guidellm_prompt_tokens"),
+            ("output_tokens", "guidellm_output_tokens"),
+        ):
+            val = llm_benchmark.get(src_key)
+            if val is not None and int(val) > 0:
+                out[dst_key] = int(val)
+    else:
+        for key in ("sdg_llm_max_concurrency", "graphrag_concurrent_requests"):
+            val = llm_benchmark.get(key)
+            if val is not None and int(val) > 0:
+                out[key] = int(val)
+    return out
+
+
 def submit_pipeline_run(
     repos: list[dict[str, str]],
     git_branch: str = "main",
@@ -38,6 +66,7 @@ def submit_pipeline_run(
     project_slug: str = "",
     scan_mode: str = "",
     focal_repo: dict[str, str] | None = None,
+    llm_benchmark: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Submit a KFP pipeline run via ``services.trigger_run``."""
     from services.trigger_run import trigger_run
@@ -162,6 +191,9 @@ def submit_pipeline_run(
             "project_slug": resolved_slug,
             "project_workspace": ws_param,
         }
+
+    if not pipeline_run_id and llm_benchmark is not None:
+        params.update(_build_benchmark_kfp_params(llm_benchmark))
 
     enable_caching = bool(pipeline_run_id)
     run = trigger_run(
