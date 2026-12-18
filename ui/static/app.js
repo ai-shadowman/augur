@@ -1920,15 +1920,13 @@ document.addEventListener("visibilitychange", () => {
 async function load() {
   const loadSeq = ++_loadSeq;
   try {
-    const [status, indexes, v2runs, nsData] = await Promise.all([
+    const [status, indexes, v2runs] = await Promise.all([
       api("/api/status"),
       api("/api/indexes"),
       api("/api/v2/pipelines/runs").catch(() => null),
-      api("/api/namespaces").catch(() => ({ namespaces: [], current: "" })),
     ]);
     if (loadSeq !== _loadSeq) return;
-    const nsList = nsData.namespaces || [];
-    const nsCurrent = nsData.current || status.namespace || "";
+    const nsCurrent = status.namespace || "";
     if (status.llm_benchmark_defaults && typeof status.llm_benchmark_defaults === "object") {
       state.benchmarkDefaults = { ...state.benchmarkDefaults, ...status.llm_benchmark_defaults };
     }
@@ -1936,14 +1934,6 @@ async function load() {
     $("status").innerHTML = status.ok
       ? `<div>Connected${nsCurrent ? ` · ${esc(nsCurrent)}` : ""}</div>`
       : `<div>Not connected</div><div>${esc(status.message || "")}</div>`;
-    if (nsList.length > 0) {
-      const select = $("ns-select");
-      select.innerHTML = nsList.map((ns) => `<option value="${esc(ns)}">${esc(ns)}</option>`).join("");
-      select.value = nsCurrent;
-      $("ns-row").classList.remove("hidden");
-    } else {
-      $("ns-row").classList.add("hidden");
-    }
 
     state.repos = (indexes.repos || []).filter((r) => repoKey(r) !== state.deleting?.repoKey);
     state.defaultKey = indexes.default_key;
@@ -2829,31 +2819,6 @@ $("slider-chat-repo").addEventListener("change", () => {
     delete $("banner").dataset.reason;
   }
 });
-async function commitNamespace() {
-  const select = $("ns-select");
-  const ns = select.value.trim();
-  if (!ns) return;
-  select.disabled = true;
-  try {
-    await api("/api/namespace", { method: "POST", body: JSON.stringify({ namespace: ns }) });
-    state.namespace = ns;
-    try { sessionStorage.setItem("cu-namespace", ns); } catch {}
-    state.runPage = 0;
-    state.selectedRunId = null;
-    state.modelPricingLoaded = false;
-    await load();
-    if (!$("tab-pricing").classList.contains("hidden")) {
-      await loadModelPricing();
-    }
-    banner(`Switched to namespace ${ns}.`);
-  } catch (e) {
-    await load(); // revert displayed value to server state before showing error
-    banner(String(e.message || e), true);
-  } finally {
-    select.disabled = false;
-  }
-}
-$("ns-select").addEventListener("change", commitNamespace);
 $("slider-chat-log").addEventListener("click", (e) => {
   const btn = e.target.closest(".cu-bubble-dl-btn");
   if (!btn || btn.dataset.chatDl === undefined) return;
@@ -2863,7 +2828,7 @@ $("slider-chat-log").addEventListener("click", (e) => {
 });
 $("slider-send").onclick = () => sendQuestion($("slider-question").value);
 $("slider-question").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     sendQuestion($("slider-question").value);
   }

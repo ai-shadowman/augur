@@ -1197,11 +1197,17 @@
     .cu-check-row { display: inline-flex; align-items: center; gap: 0.5rem; font-weight: 600; cursor: pointer; user-select: none; }
     #private-repo-fields { display: flex; flex-direction: column; gap: 1rem; }
 
-    .cu-ns-row { margin-bottom: 0; }
-    .cu-ns-combo { display: block; }
-    .cu-ns-combo select { border-radius: 4px; width: 100%; box-sizing: border-box; font-size: 0.875rem; min-height: 2.1rem; }
+    .cu-chat .cu-actions .cu-btn {
+      white-space: normal;
+      text-align: left;
+      max-width: 100%;
+      height: auto;
+      padding: 0.45rem 0.9rem;
+      line-height: 1.35;
+      border-radius: 12px;
+      justify-content: flex-start;
+    }
     .cu-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-bottom: 1rem; justify-content: flex-end; }
-    .cu-toolbar .cu-ns-row { flex: 0 0 auto; min-width: 12rem; }
     .cu-toolbar .cu-status { margin-bottom: 0; padding: 0.45rem 0.75rem; font-size: 0.82rem; white-space: nowrap; }
 
     @media (max-width: 900px) {
@@ -1254,11 +1260,6 @@
         <div class="cu-toggle-group cu-toggle-group--sm" id="theme-toggle" role="radiogroup" aria-label="Color theme">
           <label><input type="radio" name="theme-mode" value="light" aria-label="Light mode" checked /><span><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg></span></label>
           <label><input type="radio" name="theme-mode" value="dark" aria-label="Dark mode" /><span><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span></label>
-        </div>
-        <div id="ns-row" class="cu-ns-row hidden">
-          <div class="cu-ns-combo">
-            <select class="cu-field" id="ns-select" aria-label="OpenShift namespace"></select>
-          </div>
         </div>
         <div id="status" class="cu-status warn checking" role="status">Loading…</div>
       </div>
