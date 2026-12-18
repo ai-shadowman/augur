@@ -74,29 +74,125 @@ async function runMermaid(container) {
 
 const state = {
   repos: [], selected: new Set(), indexes: [], queryable: [],
-  defaultKey: null, poll: null, pollRunId: null, chat: [], thinking: null,
+  defaultKey: null, poll: null, pollRunId: null,
+  queryPoll: null, queryPollToken: 0,
+  chatByKey: {}, activeChatKey: "default", chat: [],
+  thinking: null,
   deleting: null,
   animateLatest: false, allRuns: [], runPage: 0, selectedRunId: null,
   runsRefreshTimer: null,
+  activeTab: "repos", activeReport: null,
+  analyzeMode: "single-repo-with-context", focalRepoKey: "",
+  benchmarkDefaults: {
+    run_llm_benchmark: true,
+    concurrency_levels: "1,2,4,8,16,20,25,32,40,50",
+    max_seconds: 20,
+    max_requests: 16,
+    prompt_tokens: 512,
+    output_tokens: 256,
+    sdg_llm_max_concurrency: null,
+    graphrag_concurrent_requests: null,
+  },
   modelPricing: [], modelPricingDefaults: null, modelPricingLoaded: false, editingPricingModel: null,
   namespace: (() => { try { return sessionStorage.getItem("cu-namespace") || ""; } catch { return ""; } })(),
 };
+state.chatByKey.default = state.chat;
 
 const $ = (id) => document.getElementById(id);
-function hardRefresh() {
-  if (window.location.protocol === "about:") {
-    if (window.parent && window.parent !== window) {
-      try {
-        window.parent.postMessage({ type: "cu-reload" }, window.location.origin);
-        return;
-      } catch {}
-    }
-    load();
-    return;
+
+const _dialogReturnFocus = new WeakMap();
+const _FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function _getOpenDialogs() {
+  const ids = [
+    "analyze-modal", "add-repo-modal", "rerun-modal",
+    "delete-repo-modal", "delete-run-modal", "delete-pricing-modal", "pricing-modal",
+  ];
+  const open = ids.map((id) => $(id)).filter((el) => el && !el.classList.contains("hidden"));
+  const slider = $("chat-slider");
+  if (slider && slider.classList.contains("open")) open.push(slider);
+  return open;
+}
+
+function _syncShellInert() {
+  const shell = document.querySelector(".cu-shell");
+  if (shell) shell.inert = _getOpenDialogs().length > 0;
+}
+
+function openDialog(el, focusEl, triggerEl) {
+  if (!el) return;
+  const opener = triggerEl || document.activeElement;
+  if (opener && typeof opener.focus === "function") {
+    _dialogReturnFocus.set(el, opener);
   }
-  const u = new URL(window.location.href);
-  u.searchParams.set("_t", String(Date.now()));
-  window.location.replace(u.toString());
+  if (el.id === "chat-slider") {
+    el.inert = false;
+    el.removeAttribute?.("inert");
+    $("chat-slider-overlay")?.classList.remove("hidden");
+    el.classList.add("open");
+  } else {
+    el.classList.remove("hidden");
+  }
+  _syncShellInert();
+  const target = focusEl || el.querySelector?.(_FOCUSABLE_SEL);
+  target?.focus?.();
+}
+
+function closeDialog(el, restoreFocus = true) {
+  if (!el) return;
+  if (el.id === "chat-slider") {
+    el.classList.remove("open");
+    el.inert = true;
+    el.setAttribute?.("inert", "");
+    $("chat-slider-overlay")?.classList.add("hidden");
+  } else {
+    el.classList.add("hidden");
+  }
+  _syncShellInert();
+  if (restoreFocus) {
+    const prev = _dialogReturnFocus.get(el);
+    _dialogReturnFocus.delete(el);
+    if (prev && !prev.disabled) prev.focus?.();
+  } else {
+    _dialogReturnFocus.delete(el);
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  const open = _getOpenDialogs();
+  if (!open.length) return;
+  const top = open[open.length - 1];
+  const focusables = Array.from(top.querySelectorAll?.(_FOCUSABLE_SEL) || [])
+    .filter((node) => !node.classList?.contains("hidden") && node.offsetParent !== null);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus?.();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus?.();
+  }
+});
+
+async function refreshCurrentTab(btn) {
+  const icon = btn?.querySelector?.("svg");
+  if (btn) btn.disabled = true;
+  if (icon) icon.style.animation = "cu-spin 0.8s linear infinite";
+  try {
+    await load();
+    if (state.activeTab === "pricing") {
+      await loadModelPricing();
+    } else if (state.activeTab === "analysis" && state.activeReport) {
+      const r = state.activeReport;
+      await openReport(r.runId, r.runName, r.gitRepo, r.gitBranch, r.projectSlug, r.scanMode || "");
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+    if (icon) icon.style.animation = "";
+  }
 }
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -329,7 +425,7 @@ const banner = (msg, danger) => {
   target.setAttribute("role", danger ? "alert" : "status");
   target.setAttribute("aria-live", danger ? "assertive" : "polite");
   target.innerHTML = msg
-    ? `<div class="cu-note" style="${danger ? "" : "background:#e7f1fa;border-left-color:#0066cc"}">${esc(msg)}</div>`
+    ? `<div class="cu-note${danger ? "" : " cu-note-info"}">${esc(msg)}</div>`
     : "";
 };
 
@@ -371,6 +467,32 @@ function getCookie(name) {
   }
   return m ? decodeURIComponent(m[1]) : "";
 }
+function formatApiError(res, text) {
+  let detail = "";
+  if (text) {
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed?.detail === "string") {
+        detail = parsed.detail;
+      } else if (Array.isArray(parsed?.detail)) {
+        detail = parsed.detail.map((d) => d?.msg || String(d)).filter(Boolean).join("; ");
+      } else if (typeof parsed?.message === "string") {
+        detail = parsed.message;
+      }
+    } catch {
+      detail = text.trim();
+    }
+  }
+  if (!detail) detail = res.statusText || `Request failed (HTTP ${res.status})`;
+  if (res.status === 401 || res.status === 403) {
+    return `${detail} — Your OpenShift session may have expired. Refresh or sign in again.`;
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return `${detail} — The cluster backend is temporarily unreachable. Check pod status or retry in a moment.`;
+  }
+  return detail;
+}
+
 async function api(path, opts = {}) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
   const csrf = getCookie("csrf-token");
@@ -379,7 +501,7 @@ async function api(path, opts = {}) {
   const relPath = String(path || "").replace(/^\/+/, "");
   const res = await fetch(relPath, { credentials: "same-origin", ...opts, headers });
   const text = await res.text();
-  if (!res.ok) throw new Error(text || res.statusText);
+  if (!res.ok) throw new Error(formatApiError(res, text));
   return text ? JSON.parse(text) : {};
 }
 function shortName(url) { return url.replace(/\/$/, "").split("/").pop(); }
@@ -491,9 +613,13 @@ function prettyDate(iso) {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 function showTab(name) {
+  state.activeTab = name;
   const highlightTab = name === "analysis" ? "runs" : name;
   document.querySelectorAll(".cu-nav-item").forEach((navButton) => {
-    navButton.classList.toggle("active", navButton.dataset.tab === highlightTab);
+    const isActive = navButton.dataset.tab === highlightTab;
+    navButton.classList.toggle("active", isActive);
+    if (isActive) navButton.setAttribute("aria-current", "page");
+    else navButton.removeAttribute("aria-current");
   });
   ["repos", "runs", "analysis", "pricing"].forEach((tabName) => {
     const tabElement = $("tab-" + tabName);
@@ -619,12 +745,11 @@ function openPricingModal(existingEntry = null) {
     $("pricing-output").value = "";
     $("pricing-aliases").value = "";
   }
-  $("pricing-modal").classList.remove("hidden");
-  ($("pricing-model-id").disabled ? $("pricing-input") : $("pricing-model-id")).focus();
+  openDialog($("pricing-modal"), $("pricing-model-id").disabled ? $("pricing-input") : $("pricing-model-id"));
 }
 
 function closePricingModal() {
-  $("pricing-modal").classList.add("hidden");
+  closeDialog($("pricing-modal"));
   $("pricing-model-id").disabled = false;
   $("pricing-error").classList.add("hidden");
   $("pricing-error").textContent = "";
@@ -689,7 +814,25 @@ async function saveModelPricing() {
   }
 }
 
-async function removeOrResetModelPricing(modelId) {
+let pendingDeletePricing = null;
+
+function openDeletePricingModal(modelId, isReset) {
+  pendingDeletePricing = { modelId, isReset };
+  $("delete-pricing-title").textContent = isReset ? "Reset Model Pricing" : "Delete Custom Model";
+  $("delete-pricing-target").innerHTML = `<strong>${esc(modelId)}</strong>`;
+  $("delete-pricing-desc").textContent = isReset
+    ? "This removes your custom rate override and restores the built-in catalog default."
+    : "This permanently removes this custom model from the offline pricing catalog.";
+  $("delete-pricing-confirm").textContent = isReset ? "Reset" : "Delete";
+  openDialog($("delete-pricing-modal"), $("delete-pricing-cancel"));
+}
+
+function closeDeletePricingModal(restoreFocus = true) {
+  closeDialog($("delete-pricing-modal"), restoreFocus);
+  pendingDeletePricing = null;
+}
+
+async function removeOrResetModelPricing(modelId, isReset = false) {
   if (!modelId) return;
   try {
     const queryParams = new URLSearchParams({ model: modelId });
@@ -697,14 +840,22 @@ async function removeOrResetModelPricing(modelId) {
     state.modelPricing = Array.isArray(updatedCatalog.models) ? updatedCatalog.models : [];
     state.modelPricingDefaults = updatedCatalog.defaults || state.modelPricingDefaults;
     renderModelPricing();
+    banner(isReset ? `Reset pricing for ${modelId} to built-in defaults.` : `Deleted custom model ${modelId}.`);
   } catch (error) {
     banner(String(error.message || error), true);
   }
 }
 
-function buildRunDetailUrl(runId, gitRepo, gitBranch, projectSlug, multiRepo = false) {
+function buildRunDetailUrl(runId, gitRepo, gitBranch, projectSlug, multiRepo = false, scanMode = "") {
   const qs = new URLSearchParams();
-  if (gitRepo) {
+  if (scanMode === "single-repo-with-context") {
+    qs.set("scan_mode", "single-repo-with-context");
+    if (gitRepo) {
+      qs.set("git_repo", gitRepo);
+      if (gitBranch) qs.set("git_branch", gitBranch);
+    }
+    if (projectSlug) qs.set("project_slug", projectSlug);
+  } else if (gitRepo) {
     qs.set("git_repo", gitRepo);
     if (gitBranch) qs.set("git_branch", gitBranch);
   } else if (projectSlug || multiRepo) {
@@ -836,13 +987,118 @@ async function downloadReportAsPdf(markdown, baseFilename, title = "", subtitle 
   setTimeout(restoreTitles, 2000);
 }
 
-async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
-  const snap = await api(buildRunDetailUrl(runId, gitRepo, gitBranch, projectSlug));
+async function openReport(runId, runName, gitRepo, gitBranch, projectSlug, scanMode = "") {
+  const snap = await api(buildRunDetailUrl(runId, gitRepo, gitBranch, projectSlug, false, scanMode));
+  const resolvedScanMode = scanMode || snap.scan_mode || "";
+  const isContext = resolvedScanMode === "single-repo-with-context";
+  const isMulti = !isContext && !gitRepo && Boolean(projectSlug || (runName || "").startsWith("multi_repo"));
+  state.activeReport = { runId, runName, gitRepo, gitBranch, projectSlug, isMulti, scanMode: resolvedScanMode };
   const reportHeading = formatReportHeading(gitRepo, gitBranch, projectSlug);
   $("report-viewer-title").textContent = reportHeading;
-  $("report-viewer-subtitle").textContent = runName;
+  $("report-viewer-subtitle").textContent = isContext && projectSlug
+    ? `${runName} · Shared index: ${projectSlug}`
+    : runName;
 
-  const reports = { analysis: snap.analysis_report, evaluation: snap.evaluation_report };
+  const matchedRun = state.allRuns.find((r) => r.run_id === runId);
+  const ctxCount = isContext && matchedRun?.repos?.length > 1 ? matchedRun.repos.length - 1 : 0;
+  const ctxBadge = $("report-context-badge");
+  if (ctxBadge) {
+    if (isContext) {
+      ctxBadge.textContent = ctxCount > 0 ? `+${ctxCount} context` : "With Context";
+      ctxBadge.classList.remove("hidden");
+    } else {
+      ctxBadge.textContent = "";
+      ctxBadge.classList.add("hidden");
+    }
+  }
+
+  const analysisTabBtn = $("report-tab-analysis");
+  const overviewTabBtn = $("report-tab-overview");
+  const evalTabBtn = $("report-tab-evaluation");
+  if (analysisTabBtn) analysisTabBtn.textContent = isContext ? "Focal Migration Report" : "Analysis";
+  if (overviewTabBtn) overviewTabBtn.classList.toggle("hidden", !isContext);
+  if (evalTabBtn) {
+    const skipEval = isContext && !snap.evaluation_report;
+    evalTabBtn.disabled = skipEval;
+    evalTabBtn.textContent = skipEval ? "Evaluation (Skipped)" : "Analysis Evaluation";
+    evalTabBtn.title = skipEval ? "GraphRAG evaluation is skipped for multi-repo context indexes." : "";
+  }
+
+  const reports = {
+    analysis: snap.analysis_report,
+    overview: snap.overview_report,
+    evaluation: snap.evaluation_report,
+  };
+  const queryBtn = $("report-query-code");
+  const pdfBtn = $("report-export-pdf");
+  const mdBtn = $("report-export-md");
+  const tocWrap = $("report-toc");
+  const tocList = $("report-toc-list");
+
+  if (queryBtn) {
+    queryBtn.onclick = () => openChatSlider(gitRepo || "", gitBranch || "", isMulti, reportHeading, runName || "", projectSlug || "");
+  }
+
+  function updateReportHeaderActions(type) {
+    const content = reports[type];
+    const hasContent = Boolean(content);
+    const isEval = type === "evaluation";
+    const isOverview = type === "overview";
+    const fileSuffix = isOverview ? "ecosystem_overview" : "analysis_report";
+    const headingForExport = isOverview && projectSlug ? `${projectSlug} (Ecosystem Overview)` : reportHeading;
+    if (pdfBtn) {
+      pdfBtn.classList.toggle("hidden", isEval);
+      pdfBtn.disabled = !hasContent;
+      pdfBtn.onclick = async () => {
+        if (!content) return;
+        pdfBtn.disabled = true;
+        try {
+          await downloadReportAsPdf(content, `${runName || runId}_${fileSuffix}.pdf`, headingForExport, runName);
+        } catch (e) {
+          banner(String(e.message || e), true);
+        } finally {
+          pdfBtn.disabled = false;
+        }
+      };
+    }
+    if (mdBtn) {
+      mdBtn.disabled = !hasContent;
+      mdBtn.innerHTML = `<svg aria-hidden="true" class="cu-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"/></svg>${isEval ? "Download CSV" : "Download Markdown"}`;
+      mdBtn.onclick = () => {
+        if (!content) return;
+        downloadBlob(
+          content,
+          isEval ? `${runName || runId}_evaluation.csv` : `${runName || runId}_${fileSuffix}.md`,
+          isEval ? "text/csv" : "text/markdown",
+        );
+      };
+    }
+  }
+
+  function buildReportToc() {
+    if (!tocWrap || !tocList) return;
+    const headings = Array.from($("report-viewer-content").querySelectorAll?.("h1, h2, h3") || []);
+    if (headings.length < 3) {
+      tocWrap.classList.add("hidden");
+      tocList.innerHTML = "";
+      return;
+    }
+    tocList.innerHTML = "";
+    headings.forEach((h, i) => {
+      const id = `cu-report-sec-${i}`;
+      h.id = id;
+      const a = document.createElement("a");
+      a.href = `#${id}`;
+      a.className = `toc-${h.tagName.toLowerCase()}`;
+      a.textContent = h.textContent || "";
+      a.onclick = (e) => {
+        e.preventDefault();
+        h.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      };
+      tocList.appendChild(a);
+    });
+    tocWrap.classList.remove("hidden");
+  }
 
   function appendReportDl(rawContent, filename) {
     const isPdf = filename.endsWith(".pdf");
@@ -870,10 +1126,14 @@ async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
 
   function showReportTab(type) {
     $("tab-analysis").querySelectorAll(".cu-report-tab").forEach((t) => {
-      t.classList.toggle("active", t.dataset.report === type);
+      const active = t.dataset.report === type;
+      t.classList.toggle("active", active);
+      t.setAttribute("aria-selected", String(active));
     });
+    updateReportHeaderActions(type);
     const content = reports[type];
     if (type === "evaluation") {
+      if (tocWrap) tocWrap.classList.add("hidden");
       $("report-viewer-content").innerHTML = "";
       if (!content) {
         $("report-viewer-content").innerHTML = `<p class="cu-muted">No evaluation report available.</p>`;
@@ -994,10 +1254,15 @@ async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
       }
     } else {
       if (!content) {
-        $("report-viewer-content").innerHTML = `<p class="cu-muted">No analysis report available.</p>`;
+        const emptyLabel = type === "overview"
+          ? "No ecosystem overview report available."
+          : "No analysis report available.";
+        $("report-viewer-content").innerHTML = `<p class="cu-muted">${emptyLabel}</p>`;
+        if (tocWrap) tocWrap.classList.add("hidden");
       } else {
         try {
           $("report-viewer-content").innerHTML = renderMarkdown(content);
+          buildReportToc();
           runMermaid($("report-viewer-content"));
         } catch (err) {
           console.error("Failed to render analysis report:", err);
@@ -1009,7 +1274,8 @@ async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
             `</div>` +
             `<pre><code>${esc(content)}</code></pre>`;
         }
-        appendReportDl(content, `${runName || "report"}_analysis_report.pdf`);
+        const pdfSuffix = type === "overview" ? "ecosystem_overview.pdf" : "analysis_report.pdf";
+        appendReportDl(content, `${runName || "report"}_${pdfSuffix}`);
       }
     }
   }
@@ -1026,31 +1292,51 @@ async function openReport(runId, runName, gitRepo, gitBranch, projectSlug) {
 const iconExpand = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="11" y1="9" x2="8" y2="9"/></svg>`;
 const iconDownload = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
 
+const PIPELINE_STAGES = [
+  { key: "datagen", label: "Data Gen", match: /data\s*gen|clon|benchmark/i },
+  { key: "indexing", label: "Indexing", match: /index|graphrag/i },
+  { key: "analysis", label: "Analysis", match: /analy|report/i },
+  { key: "eval", label: "Evaluation", match: /eval|judge/i },
+];
+
+function formatElapsed(startIso) {
+  if (!startIso) return "";
+  const ms = Date.now() - new Date(startIso).getTime();
+  if (!isFinite(ms) || ms < 0) return "";
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return "<1m";
+  const hrs = Math.floor(mins / 60);
+  return hrs > 0 ? `${hrs}h ${mins % 60}m` : `${mins}m`;
+}
+
+function renderStageStepper(stageLabel, startIso) {
+  let activeIdx = PIPELINE_STAGES.findIndex((s) => s.match.test(stageLabel || ""));
+  if (activeIdx < 0) activeIdx = 0;
+  const elapsed = formatElapsed(startIso);
+  const stepsHtml = PIPELINE_STAGES.map((s, idx) => {
+    const cls = idx < activeIdx ? "done" : idx === activeIdx ? "active" : "";
+    const prefix = idx < activeIdx ? "✓ " : "";
+    return `<span class="cu-stage-step ${cls}">${prefix}${s.label}</span>`;
+  }).join("");
+  const elapsedHtml = elapsed ? `<span class="cu-stage-elapsed">${esc(elapsed)} elapsed</span>` : "";
+  return `<div class="cu-run-stage">Stage: <span class="cu-run-stage-name">${esc(stageLabel)}</span></div><div class="cu-stage-stepper" aria-label="Pipeline progress">${stepsHtml}${elapsedHtml}</div>`;
+}
+
 function runListCard(run) {
   const succeeded = run.status === "Succeeded" || run.status === "Skipped";
-  const isMulti = Boolean(run.multi_repo) || (run.name || "").startsWith("multi_repo");
+  const isContext = (
+    run.scan_mode === "single-repo-with-context"
+    || (run.name || "").startsWith("single_repo_with_context")
+    || (run.name || "").startsWith("single-repo-with-context")
+  );
+  const scanMode = isContext ? "single-repo-with-context" : "";
+  const isMulti = !isContext && (Boolean(run.multi_repo) || (run.name || "").startsWith("multi_repo"));
   const projectSlug = run.project_slug || "";
   const title = isMulti
     ? (projectSlug ? `Combined repos (${projectSlug})` : "Combined repos")
     : run.git_repo ? shortName(run.git_repo).replace(/\.git$/, "") : (run.git_slug || run.name);
   const started = run.start_time ? esc(prettyRelativeDate(run.start_time)) : "—";
   const storedRepos = run.repos || null;
-  const repoSummary = storedRepos && storedRepos.length
-    ? `${storedRepos.map((r) => `${esc(shortName(r.git_repo))} @ ${esc(r.git_branch)}`).join(", ")}`
-    : isMulti
-      ? `<i>Combined repos</i>`
-      : run.git_repo
-        ? `${esc(shortName(run.git_repo))} @ ${esc(run.git_branch || "")}`
-        : "";
-  const helpIcon = repoSummary
-    ? `<span class="cu-help" style="flex-shrink:0"><button type="button" class="cu-help-btn" aria-label="Repositories"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></button><span class="cu-help-popover" role="tooltip">${repoSummary}</span></span>`
-    : "";
-  const actions = succeeded
-    ? `<div class="cu-run-list-actions">
-        <button type="button" class="cu-run-expand" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-project-slug="${esc(projectSlug)}" title="View analysis report">${iconExpand}</button>
-        <button type="button" class="cu-run-download" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-project-slug="${esc(projectSlug)}" title="Download analysis report">${iconDownload}</button>
-      </div>`
-    : "";
   const repoList = storedRepos && storedRepos.length
     ? storedRepos.map((r) => esc(r.git_repo))
     : isMulti
@@ -1058,36 +1344,52 @@ function runListCard(run) {
       : run.git_repo
         ? [esc(run.git_repo)]
         : [];
-  const visibleCount = isMulti ? 1 : 2;
-  const visibleRepos = repoList.slice(0, visibleCount).join("<br/>");
-  const hiddenRepos = repoList.length > visibleCount
-    ? `<span class="cu-repo-overflow" style="display:none">${repoList.slice(visibleCount).map((r) => "<br/>" + r).join("")}</span>`
-      + `<br/><a href="#" class="cu-repo-toggle" data-total="${repoList.length}" style="font-size:0.8rem">${isMulti ? `Show all (${repoList.length})` : `More (${repoList.length - visibleCount})`}</a>`
+  const contextSiblings = isContext && storedRepos && storedRepos.length
+    ? storedRepos.filter((r) => !(r.git_repo === run.git_repo && (r.git_branch || "main") === (run.git_branch || "main")))
+    : [];
+  const contextCount = isContext ? Math.max(contextSiblings.length, Math.max(0, repoList.length - 1)) : 0;
+  const contextChip = isContext
+    ? ` <span class="cu-chip context">${contextCount > 0 ? `+${contextCount} context` : "context"}</span>`
     : "";
-  const repoCell = repoList.length
-    ? visibleRepos + hiddenRepos
-    : isMulti ? "<i>Combined repos</i>" : "";
+  let repoCell = "";
+  if (isContext) {
+    const focalText = run.git_repo ? `<strong>Focal:</strong> ${esc(shortName(run.git_repo).replace(/\.git$/, ""))} @ ${esc(run.git_branch || "main")}` : "";
+    const ctxNames = contextSiblings.map((r) => esc(shortName(r.git_repo).replace(/\.git$/, ""))).join(", ");
+    const ctxText = ctxNames ? `<br/><strong>Context:</strong> ${ctxNames}` : "";
+    repoCell = `${focalText}${ctxText}`;
+  } else {
+    const visibleCount = isMulti ? 1 : 2;
+    const visibleRepos = repoList.slice(0, visibleCount).join("<br/>");
+    const hiddenRepos = repoList.length > visibleCount
+      ? `<span class="cu-repo-overflow" style="display:none">${repoList.slice(visibleCount).map((r) => "<br/>" + r).join("")}</span>`
+        + `<br/><a href="#" class="cu-repo-toggle" data-total="${repoList.length}" style="font-size:0.8rem">${isMulti ? `Show all (${repoList.length})` : `More (${repoList.length - visibleCount})`}</a>`
+      : "";
+    repoCell = repoList.length
+      ? visibleRepos + hiddenRepos
+      : isMulti ? "<i>Combined repos</i>" : "";
+  }
   const inProgress = run.status === "Running" || run.status === "Pending";
   const stageLabel = inProgress
     ? (run.current_stage || (run.status === "Pending" ? "Queued" : "Starting…"))
     : "";
-  const stageHtml = stageLabel
-    ? `<div class="cu-run-stage">Stage: <span class="cu-run-stage-name">${esc(stageLabel)}</span></div>`
-    : "";
-  return `<tr>
+  const stageHtml = stageLabel ? renderStageStepper(stageLabel, run.start_time) : "";
+  const titleHtml = succeeded
+    ? `<button type="button" class="cu-run-title-btn" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-project-slug="${esc(projectSlug)}" data-scan-mode="${esc(scanMode)}">${esc(title)}</button>${contextChip}`
+    : `<span class="cu-index-title">${esc(title)}</span>${contextChip}`;
+  return `<tr class="cu-run-row">
     <td>
       <div style="display:flex;align-items:center;gap:0.75rem">
-        <input type="checkbox" class="cu-check cu-radio cu-run-select" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-title="${esc(title)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-multi-repo="${isMulti}" data-project-slug="${esc(projectSlug)}" data-succeeded="${succeeded}"/>
+        <input type="radio" name="selected-run" class="cu-radio cu-run-select" aria-label="Select run ${esc(title)}" data-run-id="${esc(run.run_id)}" data-run-name="${esc(run.name)}" data-title="${esc(title)}" data-git-repo="${esc(run.git_repo || "")}" data-git-branch="${esc(run.git_branch || "")}" data-multi-repo="${isMulti}" data-project-slug="${esc(projectSlug)}" data-scan-mode="${esc(scanMode)}" data-succeeded="${succeeded}"/>
         <div>
-          <span class="cu-index-title">${esc(title)}</span>
+          ${titleHtml}
           <div class="cu-index-owner" style="font-size:0.8rem">${esc(run.name || "")}</div>
         </div>
       </div>
     </td>
-    <td><div class="cu-run-repo-cell${stageHtml ? " has-stage" : ""}"><span class="cu-job-dot ${esc(run.status)}"></span><div class="cu-run-repo-info"><span class="cu-muted" style="font-size:0.85rem">${repoCell}</span>${stageHtml}</div></div></td>
+    <td><div class="cu-run-repo-cell${stageHtml ? " has-stage" : ""}"><span class="cu-job-dot ${esc(run.status)}" aria-hidden="true"></span><div class="cu-run-repo-info"><span class="cu-muted" style="font-size:0.85rem">${repoCell}</span>${stageHtml}</div></div></td>
     <td><span class="cu-chip ${succeeded ? "indexed" : (run.status === "Failed" || run.status === "Cancelled") ? "failed" : ""}">${esc(run.status)}</span></td>
     <td><span class="cu-muted" style="font-size:0.8rem">${started}</span></td>
-    <td style="text-align:center">${succeeded ? `<button type="button" class="cu-btn-icon cu-run-chat" data-git-repo="${esc(run.git_repo || '')}" data-git-branch="${esc(run.git_branch || '')}" data-multi-repo="${isMulti}" data-project-slug="${esc(projectSlug)}" data-run-title="${esc(title)}" data-run-name="${esc(run.name || '')}" data-tooltip="Explore code"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>` : ""}</td>
+    <td style="text-align:center">${succeeded ? `<button type="button" class="cu-btn-icon cu-run-chat" aria-label="Explore code for ${esc(title)}" data-git-repo="${esc(run.git_repo || '')}" data-git-branch="${esc(run.git_branch || '')}" data-multi-repo="${isMulti}" data-project-slug="${esc(projectSlug)}" data-scan-mode="${esc(scanMode)}" data-run-title="${esc(title)}" data-run-name="${esc(run.name || '')}" data-tooltip="Explore code"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>` : ""}</td>
   </tr>`;
 }
 
@@ -1106,12 +1408,23 @@ function updateRunSelectionNote(cb) {
   note.classList.toggle("cu-note-overflowing", note.scrollWidth > note.clientWidth);
 }
 
+function closeExportMenu() {
+  const menu = $("run-export-menu");
+  const toggle = $("run-export-toggle");
+  if (menu) menu.classList.add("hidden");
+  if (toggle) toggle.setAttribute("aria-expanded", "false");
+}
+
 function applySelectedRunControls(cb) {
   const selected = Boolean(cb && cb.checked);
   const succeeded = selected && cb.dataset.succeeded === "true";
   state.selectedRunId = selected ? (cb.dataset.runId || null) : null;
+  const exportToggle = $("run-export-toggle");
+  if (exportToggle) exportToggle.disabled = !(selected && succeeded);
+  if (!(selected && succeeded)) closeExportMenu();
   for (const id of ["run-view-report", "run-download-report", "run-download-md-report", "run-rerun", "run-delete"]) {
     const btn = $(id);
+    if (!btn) continue;
     btn.disabled = id === "run-delete" ? !selected : !(selected && succeeded);
     btn.dataset.runId = selected ? cb.dataset.runId : "";
     btn.dataset.runName = selected ? cb.dataset.runName : "";
@@ -1120,6 +1433,7 @@ function applySelectedRunControls(cb) {
     btn.dataset.gitBranch = selected ? cb.dataset.gitBranch : "";
     btn.dataset.multiRepo = selected ? (cb.dataset.multiRepo || "false") : "false";
     btn.dataset.projectSlug = selected ? (cb.dataset.projectSlug || "") : "";
+    btn.dataset.scanMode = selected ? (cb.dataset.scanMode || "") : "";
   }
   updateRunSelectionNote(selected ? cb : null);
 }
@@ -1132,6 +1446,28 @@ function bindRunCards(container) {
         if (other !== cb) other.checked = false;
       });
       applySelectedRunControls(cb.checked ? cb : null);
+    });
+  });
+  root.querySelectorAll(".cu-run-row").forEach((row) => {
+    row.addEventListener("click", (e) => {
+      if (e.target?.closest?.("input, a, button, label")) return;
+      const radio = row.querySelector?.(".cu-run-select");
+      if (radio && !radio.checked) {
+        radio.checked = true;
+        radio.dispatchEvent(new Event("change"));
+      }
+    });
+  });
+  root.querySelectorAll(".cu-run-title-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await openReport(btn.dataset.runId, btn.dataset.runName, btn.dataset.gitRepo, btn.dataset.gitBranch, btn.dataset.projectSlug || "", btn.dataset.scanMode || "");
+      } catch (e) {
+        banner(String(e.message || e), true);
+      } finally {
+        btn.disabled = false;
+      }
     });
   });
   root.querySelectorAll(".cu-repo-toggle").forEach((link) => {
@@ -1228,19 +1564,12 @@ function openDeleteRunModal(runTarget) {
   $("delete-run-target").innerHTML =
     `<strong>${esc(heading)}</strong>` +
     `<div class="cu-muted" style="font-size:0.82rem;margin-top:0.2rem;word-break:break-all">${esc(sub)}</div>`;
-  document.querySelector(".cu-shell").inert = true;
-  $("delete-run-modal").classList.remove("hidden");
-  $("delete-run-cancel").focus();
+  openDialog($("delete-run-modal"), $("delete-run-cancel"), $("run-delete"));
 }
 
 function closeDeleteRunModal(restoreFocus = true) {
-  $("delete-run-modal").classList.add("hidden");
-  document.querySelector(".cu-shell").inert = false;
+  closeDialog($("delete-run-modal"), restoreFocus);
   pendingDeleteRun = null;
-  if (restoreFocus) {
-    const trigger = $("run-delete");
-    if (trigger && !trigger.disabled) trigger.focus();
-  }
 }
 
 async function deleteRun(runTarget) {
@@ -1283,6 +1612,7 @@ async function deleteRun(runTarget) {
       { method: "DELETE" },
     );
     await load();
+    if (!$("banner").textContent) banner("Run deleted.");
   } catch (e) {
     if (removed && !state.allRuns.some((r) => r.run_id === runId)) {
       state.allRuns.splice(Math.min(idx, state.allRuns.length), 0, removed);
@@ -1303,11 +1633,11 @@ function openDeleteRepoModal(repo) {
   $("delete-repo-target").innerHTML =
     `<strong>${esc(shortName(repo.git_repo) || repo.git_repo)} @ ${esc(branch)}</strong>` +
     `<div class="cu-muted" style="font-size:0.82rem;margin-top:0.2rem;word-break:break-all">${esc(repo.git_repo)}</div>`;
-  $("delete-repo-modal").classList.remove("hidden");
+  openDialog($("delete-repo-modal"), $("delete-repo-cancel"));
 }
 
-function closeDeleteRepoModal() {
-  $("delete-repo-modal").classList.add("hidden");
+function closeDeleteRepoModal(restoreFocus = true) {
+  closeDialog($("delete-repo-modal"), restoreFocus);
   pendingDeleteRepo = null;
 }
 
@@ -1335,6 +1665,7 @@ async function deleteRepo(repo) {
     });
     await api(`/api/v2/repositories?${qs.toString()}`, { method: "DELETE" });
     await load();
+    if (!$("banner").textContent) banner("Repository deleted.");
     if (state.pollRunId && !state.allRuns.some((r) => r.run_id === state.pollRunId)) {
       if (state.poll) clearInterval(state.poll);
       state.poll = null;
@@ -1376,7 +1707,7 @@ function renderRepos() {
         <span class="cu-repo-title">${esc(slug || r.git_repo)}</span>
         <span class="cu-repo-url-row">
           <span class="cu-repo-url">${esc(r.git_repo)}</span>
-          <a class="cu-repo-link" href="${esc(r.git_repo)}" target="_blank" rel="noopener noreferrer" title="Open repository"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></a>
+          <a class="cu-repo-link" href="${esc(r.git_repo)}" target="_blank" rel="noopener noreferrer" title="Open repository" aria-label="Open repository ${esc(slug || r.git_repo)} in new tab"><svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></a>
         </span>
       </label>
       <span class="cu-chips">${chips}</span>
@@ -1437,9 +1768,9 @@ function renderChat() {
     $("slider-chat-log").innerHTML = `<p class="cu-muted" style="margin-bottom:0.25rem">What would you like to know?</p>
       <p class="cu-muted" style="margin-bottom:0;margin-top:0">Sample queries:</p>
       <div class="cu-actions" style="margin-top:0.25rem">
-        <button type="button" class="cu-btn cu-btn-secondary" data-q="Migration order for refactoring">What migration order would be recommended when refactoring to reduce breaking changes?</button>
-        <button type="button" class="cu-btn cu-btn-secondary" data-q="Riskiest modules to refactor">Which modules or components would be riskiest to refactor first?</button>
-        <button type="button" class="cu-btn cu-btn-secondary" data-q="Data stores in this codebase">What are the data stores in this codebase?</button>
+        <button type="button" class="cu-btn cu-btn-secondary" data-q="What migration order would be recommended when refactoring to reduce breaking changes?">What migration order would be recommended when refactoring to reduce breaking changes?</button>
+        <button type="button" class="cu-btn cu-btn-secondary" data-q="Which modules or components would be riskiest to refactor first?">Which modules or components would be riskiest to refactor first?</button>
+        <button type="button" class="cu-btn cu-btn-secondary" data-q="What are the data stores in this codebase?">What are the data stores in this codebase?</button>
       </div>`;
     $("slider-chat-log").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => sendQuestion(b.dataset.q)));
     return;
@@ -1499,7 +1830,7 @@ function renderRunPage(page) {
   const pageRuns = state.allRuns.slice(clampedPage * RUN_PAGE_SIZE, (clampedPage + 1) * RUN_PAGE_SIZE);
   $("run-list").innerHTML = pageRuns.length
     ? pageRuns.map(runListCard).join("")
-    : `<tr><td colspan="6" class="cu-muted" style="padding:0.75rem 0.9rem">No runs yet.</td></tr>`;
+    : `<tr><td colspan="5" class="cu-muted" style="padding:0.75rem 0.9rem">No runs yet.</td></tr>`;
   const paginator = $("run-paginator");
   if (totalPages <= 1) {
     paginator.innerHTML = "";
@@ -1542,10 +1873,17 @@ async function refreshActiveRuns() {
     if (state.deleting || seq !== _runsMutationSeq) return;
     state.allRuns = [...(v2runs.runs || [])];
     renderRunPage(state.runPage);
-    const newlyFinished = state.allRuns.some(
+    const newlyFinishedRuns = state.allRuns.filter(
       (r) => prevActiveIds.has(r.run_id) && r.status !== "Running" && r.status !== "Pending"
     );
-    if (newlyFinished) {
+    if (newlyFinishedRuns.length) {
+      const latest = newlyFinishedRuns[0];
+      const succeeded = latest.status === "Succeeded" || latest.status === "Skipped";
+      const runLabel = latest.project_slug || (latest.git_repo ? shortName(latest.git_repo).replace(/\.git$/, "") : latest.name || latest.run_id);
+      banner(
+        succeeded ? `Pipeline completed: ${runLabel}` : `Pipeline ${String(latest.status || "failed").toLowerCase()}: ${runLabel}`,
+        !succeeded,
+      );
       const indexes = await api("/api/indexes").catch(() => null);
       if (state.deleting || seq !== _runsMutationSeq) return;
       if (indexes) {
@@ -1582,25 +1920,20 @@ document.addEventListener("visibilitychange", () => {
 async function load() {
   const loadSeq = ++_loadSeq;
   try {
-    const [status, indexes, v2runs, nsData] = await Promise.all([
+    const [status, indexes, v2runs] = await Promise.all([
       api("/api/status"),
       api("/api/indexes"),
       api("/api/v2/pipelines/runs").catch(() => null),
-      api("/api/namespaces").catch(() => ({ namespaces: [], current: "" })),
     ]);
     if (loadSeq !== _loadSeq) return;
-    $("status").className = "cu-status" + (status.ok ? " hidden" : " warn");
-    $("status").innerHTML = `<div style="font-size:0.75rem">${status.ok ? "Connected" : "Not connected"}</div><div></div>
-      <div>${status.ok ? "" : esc(status.message || "")}</div>`;
-    const nsList = nsData.namespaces || [];
-    const nsCurrent = nsData.current || status.namespace || "";
-    if (nsList.length > 0) {
-      $("ns-list").innerHTML = nsList.map((ns) => `<option value="${esc(ns)}"></option>`).join("");
-      $("ns-select").value = nsCurrent;
-      $("ns-row").classList.remove("hidden");
-    } else {
-      $("ns-row").classList.add("hidden");
+    const nsCurrent = status.namespace || "";
+    if (status.llm_benchmark_defaults && typeof status.llm_benchmark_defaults === "object") {
+      state.benchmarkDefaults = { ...state.benchmarkDefaults, ...status.llm_benchmark_defaults };
     }
+    $("status").className = "cu-status" + (status.ok ? "" : " warn");
+    $("status").innerHTML = status.ok
+      ? `<div>Connected${nsCurrent ? ` · ${esc(nsCurrent)}` : ""}</div>`
+      : `<div>Not connected</div><div>${esc(status.message || "")}</div>`;
 
     state.repos = (indexes.repos || []).filter((r) => repoKey(r) !== state.deleting?.repoKey);
     state.defaultKey = indexes.default_key;
@@ -1618,7 +1951,7 @@ async function load() {
       btn.disabled = true;
       btn.innerHTML = `<svg style="animation:cu-spin 1s linear infinite" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg> View Report`;
       try {
-        await openReport(btn.dataset.runId, btn.dataset.runName, btn.dataset.gitRepo, btn.dataset.gitBranch, btn.dataset.projectSlug || "");
+        await openReport(btn.dataset.runId, btn.dataset.runName, btn.dataset.gitRepo, btn.dataset.gitBranch, btn.dataset.projectSlug || "", btn.dataset.scanMode || "");
       } catch (e) {
         banner(String(e.message || e), true);
       } finally {
@@ -1627,6 +1960,7 @@ async function load() {
       }
     };
     $("run-download-report").onclick = async function() {
+      closeExportMenu();
       const btn = this;
       if (!btn.dataset.runId) return;
       const origContent = btn.innerHTML;
@@ -1639,6 +1973,8 @@ async function load() {
             btn.dataset.gitRepo || "",
             btn.dataset.gitBranch || "",
             btn.dataset.projectSlug || "",
+            btn.dataset.multiRepo === "true",
+            btn.dataset.scanMode || "",
           )
         );
         const report = snap.analysis_report;
@@ -1662,6 +1998,7 @@ async function load() {
       }
     };
     $("run-download-md-report").onclick = async function() {
+      closeExportMenu();
       const btn = this;
       if (!btn.dataset.runId) return;
       const origContent = btn.innerHTML;
@@ -1674,6 +2011,8 @@ async function load() {
             btn.dataset.gitRepo || "",
             btn.dataset.gitBranch || "",
             btn.dataset.projectSlug || "",
+            btn.dataset.multiRepo === "true",
+            btn.dataset.scanMode || "",
           )
         );
         const report = snap.analysis_report;
@@ -1704,14 +2043,37 @@ async function load() {
   }
 }
 
+function cancelActiveQueryPoll() {
+  if (state.queryPoll) {
+    clearInterval(state.queryPoll);
+    state.queryPoll = null;
+  }
+  state.queryPollToken += 1;
+}
+
+function switchChatBucket(key) {
+  const bucketKey = key || "default";
+  state.activeChatKey = bucketKey;
+  if (!state.chatByKey[bucketKey]) state.chatByKey[bucketKey] = [];
+  state.chat = state.chatByKey[bucketKey];
+}
+
 function pollQuery(queryId) {
   const POLL_INTERVAL_MS = 3000;
   const MAX_POLLS = 200; // 10 minutes
+  cancelActiveQueryPoll();
+  const token = state.queryPollToken;
+  const chatKey = state.activeChatKey;
   let polls = 0;
   const interval = setInterval(async () => {
+    if (token !== state.queryPollToken) {
+      clearInterval(interval);
+      return;
+    }
     polls += 1;
     if (polls > MAX_POLLS) {
       clearInterval(interval);
+      if (state.queryPoll === interval) state.queryPoll = null;
       if (state.thinking && state.thinking.kind === "query") setThinking(null);
       renderChat();
       banner("Query timed out. The analysis is taking longer than expected.", true);
@@ -1719,25 +2081,33 @@ function pollQuery(queryId) {
     }
     try {
       const snap = await api(`/api/v2/queries/${queryId}`);
+      if (token !== state.queryPollToken) return;
       if (snap.status === "succeeded") {
         clearInterval(interval);
-        state.chat.push({ role: "assistant", content: snap.result || "" });
+        if (state.queryPoll === interval) state.queryPoll = null;
+        const bucket = state.chatByKey[chatKey] || (state.chatByKey[chatKey] = []);
+        bucket.push({ role: "assistant", content: snap.result || "" });
+        if (state.activeChatKey === chatKey) state.chat = bucket;
         if (state.thinking && state.thinking.kind === "query") setThinking(null);
         state.animateLatest = true;
         renderChat();
       } else if (snap.status === "failed") {
         clearInterval(interval);
+        if (state.queryPoll === interval) state.queryPoll = null;
         if (state.thinking && state.thinking.kind === "query") setThinking(null);
         renderChat();
         banner(snap.error || "Query failed.", true);
       }
     } catch (e) {
+      if (token !== state.queryPollToken) return;
       clearInterval(interval);
+      if (state.queryPoll === interval) state.queryPoll = null;
       if (state.thinking && state.thinking.kind === "query") setThinking(null);
       renderChat();
       banner(String(e.message || e), true);
     }
   }, POLL_INTERVAL_MS);
+  state.queryPoll = interval;
 }
 
 async function pollV2(runId) {
@@ -1798,9 +2168,11 @@ async function pollV2(runId) {
 
 function openChatSlider(gitRepo, gitBranch, isMulti, runTitle, runName, projectSlug) {
   renderChatSelect();
+  const sel = $("slider-chat-repo");
+  const emptyNote = $("slider-chat-empty-note");
+  let matched = null;
   if (gitRepo || isMulti) {
-    const sel = $("slider-chat-repo");
-    const match = state.queryable.find((o) => {
+    matched = state.queryable.find((o) => {
       if (isMulti) {
         if (!o.multi_repo) return false;
         if (projectSlug) return (o.project_slug || "") === projectSlug;
@@ -1808,33 +2180,56 @@ function openChatSlider(gitRepo, gitBranch, isMulti, runTitle, runName, projectS
       }
       return o.git_repo === gitRepo && (!gitBranch || o.git_branch === gitBranch);
     });
-    if (match) sel.value = match.key;
+    if (matched) {
+      sel.value = matched.key;
+    } else {
+      sel.value = "";
+    }
+    const chatKey = matched?.key || (isMulti ? `multi:${projectSlug || runName || "combined"}` : `${gitRepo}|${gitBranch || "main"}`);
+    switchChatBucket(chatKey);
   }
+  const hasIndex = Boolean(sel.value);
+  if (emptyNote) {
+    if (!hasIndex) {
+      emptyNote.textContent = "This run has no GraphRAG index available yet. Re-run from scratch to enable interactive code querying.";
+      emptyNote.classList.remove("hidden");
+    } else {
+      emptyNote.textContent = "";
+      emptyNote.classList.add("hidden");
+    }
+  }
+  if ($("slider-send")) $("slider-send").disabled = !hasIndex || isBusy();
   if (runTitle) {
     const label = runName ? `${runTitle}@${runName}` : runTitle;
     $("slider-chat-repo-name").textContent = label;
     $("slider-chat-repo-label").classList.remove("hidden");
   }
-  $("chat-slider-overlay").classList.remove("hidden");
-  $("chat-slider").classList.add("open");
+  openDialog($("chat-slider"), $("slider-question"));
   renderChat();
 }
 function closeChatSlider() {
-  $("chat-slider").classList.remove("open");
-  $("chat-slider-overlay").classList.add("hidden");
+  cancelActiveQueryPoll();
   if (state.thinking && state.thinking.kind === "query") {
-    state.thinking = { ...state.thinking, status: "Query cancelled." };
-    renderThinkingBar();
+    setThinking(null);
   }
+  closeDialog($("chat-slider"));
+  renderChat();
 }
 $("chat-slider-close").onclick = closeChatSlider;
 $("chat-slider-overlay").onclick = closeChatSlider;
+if ($("slider-clear-chat")) {
+  $("slider-clear-chat").onclick = () => {
+    state.chatByKey[state.activeChatKey] = [];
+    state.chat = state.chatByKey[state.activeChatKey];
+    renderChat();
+  };
+}
 
 async function sendQuestion(text) {
   const question = (text || "").trim();
   if (!question || isBusy()) return;
   if (!$("slider-chat-repo").value) {
-    banner("Select a repository before sending.", true);
+    banner("This run has no GraphRAG index available yet. Re-run from scratch to enable querying.", true);
     $("banner").dataset.reason = "no-chat-repo";
     return;
   }
@@ -1842,7 +2237,7 @@ async function sendQuestion(text) {
   const option = state.queryable.find((o) => o.key === $("slider-chat-repo").value) || {};
   state.chat.push({ role: "user", content: question });
   $("slider-question").value = "";
-  openChatSlider();
+  if (!$("chat-slider").classList.contains("open")) openChatSlider();
   setThinking({ kind: "query", label: "Thinking", status: "Analyzing knowledge graph…" });
   renderChat();
   try {
@@ -1878,17 +2273,181 @@ document.querySelectorAll(".cu-breadcrumb a[data-tab]").forEach((a) => {
   a.addEventListener("click", (e) => { e.preventDefault(); showTab(a.dataset.tab); });
 });
 document.querySelectorAll(".cu-refresh-btn").forEach((btn) => {
-  btn.addEventListener("click", hardRefresh);
+  btn.addEventListener("click", () => refreshCurrentTab(btn));
+});
+if ($("run-export-toggle")) {
+  $("run-export-toggle").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = $("run-export-menu");
+    if (!menu) return;
+    const isHidden = menu.classList.toggle("hidden");
+    $("run-export-toggle").setAttribute("aria-expanded", String(!isHidden));
+  });
+}
+document.addEventListener("click", (e) => {
+  if (!e.target?.closest?.("#run-export-dropdown")) closeExportMenu();
 });
 $("back-to-runs").onclick = () => showTab("runs");
+function renderBenchmarkBox(prefix) {
+  const box = $(`${prefix}-benchmark-box`);
+  if (!box) return;
+  const d = state.benchmarkDefaults || {};
+  const enabled = d.run_llm_benchmark !== false;
+  box.innerHTML = `
+    <label class="cu-bench-toggle-row" for="${prefix}-bench-enabled">
+      <input type="checkbox" class="cu-check" id="${prefix}-bench-enabled" ${enabled ? "checked" : ""} />
+      <div class="cu-bench-toggle-body">
+        <div class="cu-bench-toggle-head">
+          <span>Run LLM Benchmark</span>
+          <span id="${prefix}-bench-chip" class="cu-chip ${enabled ? "indexed" : "uploaded"}">${enabled ? "Auto-tune ON" : "Bypassed"}</span>
+        </div>
+        <p id="${prefix}-bench-helper" class="cu-bench-helper">${
+          enabled
+            ? "Runs GuideLLM pre-pipeline concurrency benchmarking to auto-tune SDG and GraphRAG concurrency."
+            : "Skips pre-pipeline GuideLLM benchmarking. Optionally set manual concurrency overrides below."
+        }</p>
+      </div>
+    </label>
+    <details id="${prefix}-bench-adv" class="cu-bench-adv${enabled ? "" : " hidden"}">
+      <summary>Advanced GuideLLM Settings (using .env defaults)</summary>
+      <div class="cu-bench-fields">
+        <div>
+          <label class="cu-bench-label" for="${prefix}-bench-levels">Concurrency Levels <code>(GUIDELLM_CONCURRENCY_LEVELS)</code></label>
+          <input class="cu-field" id="${prefix}-bench-levels" type="text" value="${esc(d.concurrency_levels || "1,2,4,8,16,20,25,32,40,50")}" />
+        </div>
+        <div class="cu-bench-grid">
+          <div>
+            <label class="cu-bench-label" for="${prefix}-bench-seconds">Max Seconds <code>(per profile)</code></label>
+            <input class="cu-field" id="${prefix}-bench-seconds" type="number" min="1" value="${esc(d.max_seconds ?? 20)}" />
+          </div>
+          <div>
+            <label class="cu-bench-label" for="${prefix}-bench-requests">Max Requests <code>(per profile)</code></label>
+            <input class="cu-field" id="${prefix}-bench-requests" type="number" min="1" value="${esc(d.max_requests ?? 16)}" />
+          </div>
+          <div>
+            <label class="cu-bench-label" for="${prefix}-bench-prompt">Prompt Tokens <code>(synthetic)</code></label>
+            <input class="cu-field" id="${prefix}-bench-prompt" type="number" min="1" value="${esc(d.prompt_tokens ?? 512)}" />
+          </div>
+          <div>
+            <label class="cu-bench-label" for="${prefix}-bench-output">Output Tokens <code>(synthetic)</code></label>
+            <input class="cu-field" id="${prefix}-bench-output" type="number" min="1" value="${esc(d.output_tokens ?? 256)}" />
+          </div>
+        </div>
+        <div class="cu-bench-reset-row">
+          <button type="button" class="cu-btn cu-btn-link" id="${prefix}-bench-reset" style="min-height:1.5rem;font-size:0.78rem;padding:0">Reset to .env defaults</button>
+        </div>
+      </div>
+    </details>
+    <div id="${prefix}-bench-manual" class="cu-bench-manual${enabled ? " hidden" : ""}">
+      <div style="font-size:0.78rem;font-weight:600">Manual Concurrency Overrides <span class="cu-muted" style="font-weight:400">(optional — blank uses cluster defaults)</span></div>
+      <div class="cu-bench-grid">
+        <div>
+          <label class="cu-bench-label" for="${prefix}-bench-sdg">Data Gen Concurrency<br/><code>SDG_LLM_MAX_CONCURRENCY</code></label>
+          <input class="cu-field" id="${prefix}-bench-sdg" type="number" min="1" placeholder="20" value="${d.sdg_llm_max_concurrency != null ? esc(d.sdg_llm_max_concurrency) : ""}" />
+        </div>
+        <div>
+          <label class="cu-bench-label" for="${prefix}-bench-graphrag">GraphRAG Concurrency<br/><code>GRAPHRAG_CONCURRENT_REQUESTS</code></label>
+          <input class="cu-field" id="${prefix}-bench-graphrag" type="number" min="1" placeholder="20" value="${d.graphrag_concurrent_requests != null ? esc(d.graphrag_concurrent_requests) : ""}" />
+        </div>
+      </div>
+    </div>`;
+
+  const syncToggle = () => {
+    const on = Boolean($(`${prefix}-bench-enabled`)?.checked);
+    const chip = $(`${prefix}-bench-chip`);
+    const helper = $(`${prefix}-bench-helper`);
+    const adv = $(`${prefix}-bench-adv`);
+    const manual = $(`${prefix}-bench-manual`);
+    if (chip) {
+      chip.textContent = on ? "Auto-tune ON" : "Bypassed";
+      chip.className = `cu-chip ${on ? "indexed" : "uploaded"}`;
+    }
+    if (helper) {
+      helper.textContent = on
+        ? "Runs GuideLLM pre-pipeline concurrency benchmarking to auto-tune SDG and GraphRAG concurrency."
+        : "Skips pre-pipeline GuideLLM benchmarking. Optionally set manual concurrency overrides below.";
+    }
+    if (adv) adv.classList.toggle("hidden", !on);
+    if (manual) manual.classList.toggle("hidden", on);
+  };
+
+  $(`${prefix}-bench-enabled`)?.addEventListener("change", syncToggle);
+  const resetBtn = $(`${prefix}-bench-reset`);
+  if (resetBtn) {
+    resetBtn.onclick = () => {
+      const def = state.benchmarkDefaults || {};
+      if ($(`${prefix}-bench-levels`)) $(`${prefix}-bench-levels`).value = def.concurrency_levels || "1,2,4,8,16,20,25,32,40,50";
+      if ($(`${prefix}-bench-seconds`)) $(`${prefix}-bench-seconds`).value = String(def.max_seconds ?? 20);
+      if ($(`${prefix}-bench-requests`)) $(`${prefix}-bench-requests`).value = String(def.max_requests ?? 16);
+      if ($(`${prefix}-bench-prompt`)) $(`${prefix}-bench-prompt`).value = String(def.prompt_tokens ?? 512);
+      if ($(`${prefix}-bench-output`)) $(`${prefix}-bench-output`).value = String(def.output_tokens ?? 256);
+    };
+  }
+}
+
+function readBenchmarkPayload(prefix) {
+  const cb = $(`${prefix}-bench-enabled`);
+  if (!cb) return null;
+  const d = state.benchmarkDefaults || {};
+  const defaultEnabled = d.run_llm_benchmark !== false;
+  const enabled = Boolean(cb.checked);
+  const posInt = (id) => {
+    const raw = ($(id)?.value || "").trim();
+    if (!raw) return null;
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  if (enabled) {
+    const levels = ($(`${prefix}-bench-levels`)?.value || "").trim();
+    const sec = posInt(`${prefix}-bench-seconds`);
+    const req = posInt(`${prefix}-bench-requests`);
+    const pt = posInt(`${prefix}-bench-prompt`);
+    const ot = posInt(`${prefix}-bench-output`);
+    const defaultLevels = String(d.concurrency_levels || "1,2,4,8,16,20,25,32,40,50").trim();
+    const unchanged = (
+      defaultEnabled === true
+      && (!levels || levels === defaultLevels)
+      && (sec === null || sec === Number(d.max_seconds ?? 20))
+      && (req === null || req === Number(d.max_requests ?? 16))
+      && (pt === null || pt === Number(d.prompt_tokens ?? 512))
+      && (ot === null || ot === Number(d.output_tokens ?? 256))
+    );
+    if (unchanged) return null;
+    const cfg = { run_llm_benchmark: true };
+    if (levels) cfg.concurrency_levels = levels;
+    if (sec) cfg.max_seconds = sec;
+    if (req) cfg.max_requests = req;
+    if (pt) cfg.prompt_tokens = pt;
+    if (ot) cfg.output_tokens = ot;
+    return cfg;
+  }
+  const sdg = posInt(`${prefix}-bench-sdg`);
+  const gr = posInt(`${prefix}-bench-graphrag`);
+  const unchanged = (
+    defaultEnabled === false
+    && sdg === (d.sdg_llm_max_concurrency ?? null)
+    && gr === (d.graphrag_concurrent_requests ?? null)
+  );
+  if (unchanged) return null;
+  const cfg = { run_llm_benchmark: false };
+  if (sdg) cfg.sdg_llm_max_concurrency = sdg;
+  if (gr) cfg.graphrag_concurrent_requests = gr;
+  return cfg;
+}
+
 $("run-rerun").onclick = () => {
   if (isBusy()) return;
   const btn = $("run-rerun");
   if (!btn.dataset.runId) return;
-  // Reset radio to default
+  const isContext = btn.dataset.scanMode === "single-repo-with-context";
   const scratchRadio = document.querySelector('input[name="rerun-mode"][value="scratch"]');
+  const reportRadio = document.querySelector('input[name="rerun-mode"][value="report"]');
   if (scratchRadio) { scratchRadio.checked = true; scratchRadio.dispatchEvent(new Event("change")); }
-  $("rerun-modal").classList.remove("hidden");
+  if (reportRadio) reportRadio.disabled = isContext;
+  if ($("rerun-context-note")) $("rerun-context-note").classList.toggle("hidden", !isContext);
+  renderBenchmarkBox("rerun");
+  if ($("rerun-benchmark-box")) $("rerun-benchmark-box").classList.remove("hidden");
+  openDialog($("rerun-modal"), $("rerun-cancel"), btn);
 };
 // Radio change handler
 document.querySelectorAll('input[name="rerun-mode"]').forEach((radio) => {
@@ -1897,21 +2456,28 @@ document.querySelectorAll('input[name="rerun-mode"]').forEach((radio) => {
     $("rerun-description").textContent = mode === "scratch"
       ? "Regenerates the knowledge graph from scratch."
       : "Regenerates the analysis report only.";
+    if ($("rerun-benchmark-box")) {
+      $("rerun-benchmark-box").classList.toggle("hidden", mode !== "scratch");
+    }
   });
 });
 // Rerun modal close
-function closeRerunModal() { $("rerun-modal").classList.add("hidden"); }
-$("rerun-close").onclick = closeRerunModal;
-$("rerun-cancel").onclick = closeRerunModal;
+function closeRerunModal(restoreFocus = true) { closeDialog($("rerun-modal"), restoreFocus); }
+$("rerun-close").onclick = () => closeRerunModal();
+$("rerun-cancel").onclick = () => closeRerunModal();
 $("rerun-modal").addEventListener("click", (e) => { if (e.target === $("rerun-modal")) closeRerunModal(); });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("rerun-modal").classList.contains("hidden")) closeRerunModal();
+  if (e.key === "Escape") {
+    closeExportMenu();
+    if (!$("rerun-modal").classList.contains("hidden")) closeRerunModal();
+  }
 });
 // Rerun confirm handler
 $("rerun-confirm").onclick = async () => {
-  const mode = document.querySelector('input[name="rerun-mode"]:checked').value;
-  closeRerunModal();
   const btn = $("run-rerun");
+  const isContext = btn.dataset.scanMode === "single-repo-with-context";
+  const mode = isContext ? "scratch" : document.querySelector('input[name="rerun-mode"]:checked').value;
+  closeRerunModal(false);
   const runId = btn.dataset.runId;
   const gitRepo = btn.dataset.gitRepo;
   const gitBranch = btn.dataset.gitBranch;
@@ -1919,17 +2485,37 @@ $("rerun-confirm").onclick = async () => {
   if (!runId) return;
   const origContent = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = `<svg style="animation:cu-spin 1s linear infinite" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg> Re-run`;
-  const label = mode === "scratch" ? "Re-running from scratch" : "Re-running analysis";
-  const statusMsg = mode === "scratch" ? "Submitting full re-run job…" : "Submitting analysis-only job…";
+  btn.innerHTML = `<svg aria-hidden="true" style="animation:cu-spin 1s linear infinite" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg> Re-run`;
+  const label = isContext
+    ? "Re-running context scan"
+    : mode === "scratch" ? "Re-running from scratch" : "Re-running analysis";
+  const statusMsg = isContext
+    ? "Submitting full context scan…"
+    : mode === "scratch" ? "Submitting full re-run job…" : "Submitting analysis-only job…";
   setThinking({ kind: "pipeline", label, status: statusMsg });
   try {
-    const body = { repos: gitRepo ? [{ git_repo: gitRepo, git_branch: gitBranch }] : [] };
-    if (projectSlug) body.project_slug = projectSlug;
-    if (mode === "report") body.pipeline_run_id = runId;
+    const matchedRun = state.allRuns.find((r) => r.run_id === runId);
+    const benchmarkCfg = mode === "scratch" ? readBenchmarkPayload("rerun") : null;
+    let body;
+    if (isContext) {
+      const runRepos = (matchedRun?.repos && matchedRun.repos.length >= 2)
+        ? matchedRun.repos
+        : (gitRepo ? [{ git_repo: gitRepo, git_branch: gitBranch || "main" }] : []);
+      body = {
+        scan_mode: "single-repo-with-context",
+        focal_repo: { git_repo: gitRepo, git_branch: gitBranch || "main" },
+        repos: runRepos,
+      };
+      if (projectSlug) body.project_slug = projectSlug;
+    } else {
+      body = { repos: gitRepo ? [{ git_repo: gitRepo, git_branch: gitBranch }] : [] };
+      if (projectSlug) body.project_slug = projectSlug;
+      if (mode === "report") body.pipeline_run_id = runId;
+    }
+    if (benchmarkCfg) body.llm_benchmark = benchmarkCfg;
     const result = await api("/api/v2/pipelines", { method: "POST", body: JSON.stringify(body) });
     state.runPage = 0;
-    setThinking({ kind: "pipeline", label, status: `KFP run ${result.job_id} started` });
+    setThinking({ kind: "pipeline", label, status: `Pipeline started (${result.job_id})` });
     pollV2(result.job_id);
   } catch (e) {
     setThinking(null);
@@ -1941,8 +2527,8 @@ $("rerun-confirm").onclick = async () => {
 };
 $("select-all").onclick = () => { state.repos.forEach((r) => state.selected.add(repoKey(r))); renderRepos(); };
 $("clear").onclick = () => { state.selected.clear(); renderRepos(); };
-function closeAddRepo() {
-  $("add-repo-modal").classList.add("hidden");
+function closeAddRepo(restoreFocus = true) {
+  closeDialog($("add-repo-modal"), restoreFocus);
   $("custom-url").value = "";
   $("custom-branch").value = "main";
   $("custom-private").checked = false;
@@ -1961,18 +2547,17 @@ $("custom-private").addEventListener("change", () => {
   }
 });
 $("open-add-repo").onclick = () => {
-  $("add-repo-modal").classList.remove("hidden");
-  $("custom-url").focus();
+  openDialog($("add-repo-modal"), $("custom-url"), $("open-add-repo"));
 };
-$("add-repo-close").onclick = closeAddRepo;
-$("add-repo-cancel").onclick = closeAddRepo;
+$("add-repo-close").onclick = () => closeAddRepo();
+$("add-repo-cancel").onclick = () => closeAddRepo();
 $("add-repo-modal").addEventListener("click", (e) => { if (e.target === $("add-repo-modal")) closeAddRepo(); });
-$("delete-repo-close").addEventListener("click", closeDeleteRepoModal);
-$("delete-repo-cancel").addEventListener("click", closeDeleteRepoModal);
+$("delete-repo-close").addEventListener("click", () => closeDeleteRepoModal());
+$("delete-repo-cancel").addEventListener("click", () => closeDeleteRepoModal());
 $("delete-repo-modal").addEventListener("click", (e) => { if (e.target === $("delete-repo-modal")) closeDeleteRepoModal(); });
 $("delete-repo-confirm").addEventListener("click", async () => {
   const target = pendingDeleteRepo;
-  closeDeleteRepoModal();
+  closeDeleteRepoModal(false);
   if (target) await deleteRepo(target);
 });
 $("run-delete").addEventListener("click", () => {
@@ -1991,11 +2576,27 @@ $("delete-run-confirm").addEventListener("click", async () => {
   ($("run-list").querySelector(".cu-run-select") || $("runs-heading"))?.focus();
   await pending;
 });
+if ($("delete-pricing-close")) $("delete-pricing-close").addEventListener("click", () => closeDeletePricingModal());
+if ($("delete-pricing-cancel")) $("delete-pricing-cancel").addEventListener("click", () => closeDeletePricingModal());
+if ($("delete-pricing-modal")) {
+  $("delete-pricing-modal").addEventListener("click", (e) => {
+    if (e.target === $("delete-pricing-modal")) closeDeletePricingModal();
+  });
+}
+if ($("delete-pricing-confirm")) {
+  $("delete-pricing-confirm").addEventListener("click", async () => {
+    const target = pendingDeletePricing;
+    closeDeletePricingModal(false);
+    if (target) await removeOrResetModelPricing(target.modelId, target.isReset);
+  });
+}
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !$("add-repo-modal").classList.contains("hidden")) closeAddRepo();
-  if (event.key === "Escape" && !$("delete-repo-modal").classList.contains("hidden")) closeDeleteRepoModal();
-  if (event.key === "Escape" && !$("delete-run-modal").classList.contains("hidden")) closeDeleteRunModal();
-  if (event.key === "Escape" && !$("pricing-modal").classList.contains("hidden")) closePricingModal();
+  if (event.key !== "Escape") return;
+  if (!$("add-repo-modal").classList.contains("hidden")) closeAddRepo();
+  if (!$("delete-repo-modal").classList.contains("hidden")) closeDeleteRepoModal();
+  if (!$("delete-run-modal").classList.contains("hidden")) closeDeleteRunModal();
+  if ($("delete-pricing-modal") && !$("delete-pricing-modal").classList.contains("hidden")) closeDeletePricingModal();
+  if (!$("pricing-modal").classList.contains("hidden")) closePricingModal();
 });
 $("open-add-pricing").onclick = () => openPricingModal(null);
 $("pricing-close").onclick = closePricingModal;
@@ -2017,7 +2618,7 @@ $("pricing-list").addEventListener("click", (event) => {
     const entry = state.modelPricing.find((modelEntry) => modelEntry.model === modelId);
     if (entry) openPricingModal(entry);
   } else if (actionButton.classList.contains("cu-pricing-reset") || actionButton.classList.contains("cu-pricing-delete")) {
-    removeOrResetModelPricing(modelId);
+    openDeletePricingModal(modelId, actionButton.classList.contains("cu-pricing-reset"));
   }
 });
 $("add-custom").onclick = async () => {
@@ -2076,9 +2677,76 @@ $("add-custom").onclick = async () => {
     btn.disabled = false;
   }
 };
-function closeAnalyzeModal() {
-  $("analyze-modal").classList.add("hidden");
+function closeAnalyzeModal(restoreFocus = true) {
+  closeDialog($("analyze-modal"), restoreFocus);
 }
+
+function renderAnalyzeModalState(selected) {
+  const multi = selected.length > 1;
+  const isContext = multi && state.analyzeMode === "single-repo-with-context";
+  const modeGroup = $("analyze-mode-group");
+  const focalGroup = $("focal-repo-group");
+  const focalList = $("focal-repo-list");
+  const overwriteNote = $("analyze-overwrite-note");
+
+  if (modeGroup) modeGroup.classList.toggle("hidden", !multi);
+  if (focalGroup) focalGroup.classList.toggle("hidden", !isContext);
+
+  if (multi && !selected.some((r) => repoKey(r) === state.focalRepoKey)) {
+    state.focalRepoKey = repoKey(selected[0]);
+  }
+
+  if (isContext && focalList) {
+    focalList.innerHTML = selected.map((r) => {
+      const key = repoKey(r);
+      const checked = key === state.focalRepoKey;
+      const name = shortName(r.git_repo).replace(/\.git$/, "");
+      const chip = checked
+        ? '<span class="cu-chip default">Focal</span>'
+        : '<span class="cu-chip">Context</span>';
+      return `<label class="cu-focal-row">
+        <span class="cu-focal-row-left">
+          <input type="radio" class="cu-radio" name="analyze-focal" value="${esc(key)}" ${checked ? "checked" : ""} />
+          <span class="cu-focal-row-name">${esc(name)} <span class="cu-muted" style="font-size:0.78rem">@ ${esc(r.git_branch)}</span></span>
+        </span>
+        ${chip}
+      </label>`;
+    }).join("");
+    focalList.querySelectorAll('input[name="analyze-focal"]').forEach((inp) => {
+      inp.addEventListener("change", () => {
+        state.focalRepoKey = inp.value;
+        renderAnalyzeModalState(selectedRepos());
+      });
+    });
+  }
+
+  if (overwriteNote) {
+    if (isContext) {
+      const focal = selected.find((r) => repoKey(r) === state.focalRepoKey) || selected[0];
+      const focalName = `${shortName(focal.git_repo).replace(/\.git$/, "")} @ ${focal.git_branch}`;
+      overwriteNote.textContent =
+        `Generates 2 reports (Focal Migration Report + Ecosystem Overview) from 1 shared index and replaces any prior plain single-repo report for ${focalName}.`;
+      overwriteNote.classList.remove("hidden");
+    } else {
+      overwriteNote.textContent = "";
+      overwriteNote.classList.add("hidden");
+    }
+  }
+
+  $("start-analysis").textContent = !multi
+    ? "Start Analysis"
+    : isContext
+      ? "Start Context Analysis"
+      : "Start Multi-Repo Comparison";
+}
+
+document.querySelectorAll('input[name="analyze-mode"]').forEach((radio) => {
+  radio.addEventListener("change", () => {
+    state.analyzeMode = radio.value;
+    renderAnalyzeModalState(selectedRepos());
+  });
+});
+
 $("open-analyze").onclick = () => {
   if (isBusy()) return;
   const selected = selectedRepos();
@@ -2089,6 +2757,10 @@ $("open-analyze").onclick = () => {
   }
   $("analyze-selection").innerHTML = `<strong>Selected:</strong> ${selected.map((r) => `${esc(shortName(r.git_repo))} @ ${esc(r.git_branch)}`).join(", ")}`;
   if (selected.length > 1) {
+    state.analyzeMode = "single-repo-with-context";
+    state.focalRepoKey = repoKey(selected[0]);
+    const ctxRadio = document.querySelector('input[name="analyze-mode"][value="single-repo-with-context"]');
+    if (ctxRadio) ctxRadio.checked = true;
     $("project-slug-group").classList.remove("hidden");
     const defaultSlug = selected
       .slice(0, 3)
@@ -2099,10 +2771,12 @@ $("open-analyze").onclick = () => {
     $("project-slug-group").classList.add("hidden");
     $("project-slug-input").value = "";
   }
-  $("analyze-modal").classList.remove("hidden");
+  renderAnalyzeModalState(selected);
+  renderBenchmarkBox("analyze");
+  openDialog($("analyze-modal"), selected.length > 1 ? $("project-slug-input") : $("start-analysis"), $("open-analyze"));
 };
-$("analyze-modal-close").onclick = closeAnalyzeModal;
-$("analyze-modal-cancel").onclick = closeAnalyzeModal;
+$("analyze-modal-close").onclick = () => closeAnalyzeModal();
+$("analyze-modal-cancel").onclick = () => closeAnalyzeModal();
 $("analyze-modal").addEventListener("click", (e) => { if (e.target === $("analyze-modal")) closeAnalyzeModal(); });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("analyze-modal").classList.contains("hidden")) closeAnalyzeModal();
@@ -2110,18 +2784,28 @@ document.addEventListener("keydown", (e) => {
 });
 $("start-analysis").onclick = async () => {
   const projectSlug = $("project-slug-input").value.trim();
-  closeAnalyzeModal();
+  const submittedRepos = selectedRepos();
+  const isContext = submittedRepos.length > 1 && state.analyzeMode === "single-repo-with-context";
+  const focal = isContext
+    ? (submittedRepos.find((r) => repoKey(r) === state.focalRepoKey) || submittedRepos[0])
+    : null;
+  const benchmarkCfg = readBenchmarkPayload("analyze");
+  closeAnalyzeModal(false);
   $("report-viewer-title").textContent = "";
   $("report-viewer-subtitle").textContent = "";
   $("report-viewer-content").innerHTML = "";
   setThinking({ kind: "pipeline", label: "Running pipeline", status: "Submitting indexing job…" });
   try {
-    const submittedRepos = selectedRepos();
     const payload = { repos: submittedRepos };
     if (submittedRepos.length > 1 && projectSlug) payload.project_slug = projectSlug;
+    if (isContext && focal) {
+      payload.scan_mode = "single-repo-with-context";
+      payload.focal_repo = { git_repo: focal.git_repo, git_branch: focal.git_branch || "main" };
+    }
+    if (benchmarkCfg) payload.llm_benchmark = benchmarkCfg;
     const result = await api("/api/v2/pipelines", { method: "POST", body: JSON.stringify(payload) });
     state.runPage = 0;
-    setThinking({ kind: "pipeline", label: "Running pipeline", status: `KFP run ${result.job_id} started` });
+    setThinking({ kind: "pipeline", label: "Running pipeline", status: `Pipeline started (${result.job_id})` });
     pollV2(result.job_id);
     showTab("runs");
   } catch (e) {
@@ -2135,32 +2819,6 @@ $("slider-chat-repo").addEventListener("change", () => {
     delete $("banner").dataset.reason;
   }
 });
-async function commitNamespace() {
-  const ns = $("ns-select").value.trim();
-  if (!ns) return;
-  try {
-    await api("/api/namespace", { method: "POST", body: JSON.stringify({ namespace: ns }) });
-    state.namespace = ns;
-    try { sessionStorage.setItem("cu-namespace", ns); } catch {}
-    state.runPage = 0;
-    state.selectedRunId = null;
-    state.modelPricingLoaded = false;
-    await load();
-    if (!$("tab-pricing").classList.contains("hidden")) {
-      await loadModelPricing();
-    }
-  } catch (e) {
-    await load(); // revert displayed value to server state before showing error
-    banner(String(e.message || e), true);
-  }
-}
-$("ns-select").addEventListener("change", commitNamespace);
-$("ns-select").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    $("ns-select").blur();
-  }
-});
 $("slider-chat-log").addEventListener("click", (e) => {
   const btn = e.target.closest(".cu-bubble-dl-btn");
   if (!btn || btn.dataset.chatDl === undefined) return;
@@ -2170,7 +2828,7 @@ $("slider-chat-log").addEventListener("click", (e) => {
 });
 $("slider-send").onclick = () => sendQuestion($("slider-question").value);
 $("slider-question").addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     sendQuestion($("slider-question").value);
   }
@@ -2196,21 +2854,46 @@ document.addEventListener("click", () => {
   document.querySelectorAll(".cu-help.open").forEach((el) => el.classList.remove("open"));
 });
 
-// Theme toggle
-(function initTheme() {
+// Embedded OpenShift Console detection & host theme sync
+function applyTheme(mode, persist = false) {
+  const isDark = mode === "dark";
+  document.body.classList.toggle("dark", isDark);
+  const targetRadio = document.querySelector(`input[name="theme-mode"][value="${isDark ? "dark" : "light"}"]`);
+  if (targetRadio) targetRadio.checked = true;
+  if (persist) {
+    try { localStorage.setItem("cu-theme", isDark ? "dark" : "light"); } catch {}
+  }
+}
+
+(function initEmbeddedAndTheme() {
+  let embedded = false;
+  try {
+    embedded = Boolean(window.self && window.top && window.self !== window.top);
+  } catch {
+    embedded = true;
+  }
+  if (embedded) document.body.classList.add("embedded");
+
+  const hostTheme = document.documentElement?.dataset?.hostTheme || document.body.dataset?.hostTheme || "";
   let saved = null;
   try { saved = localStorage.getItem("cu-theme") || localStorage.getItem("theme"); } catch {}
-  if (saved === "dark") {
-    document.body.classList.add("dark");
-    const dark = document.querySelector('input[name="theme-mode"][value="dark"]');
-    if (dark) dark.checked = true;
+  if (hostTheme === "dark" || hostTheme === "light") {
+    applyTheme(hostTheme, false);
+  } else if (saved === "dark") {
+    applyTheme("dark", false);
   }
+
+  window.addEventListener?.("message", (event) => {
+    if (event.origin && window.location?.origin && event.origin !== window.location.origin) return;
+    if (event.data?.type === "cu-theme" && (event.data.theme === "dark" || event.data.theme === "light")) {
+      applyTheme(event.data.theme, false);
+    }
+  });
 })();
 document.querySelectorAll('input[name="theme-mode"]').forEach((radio) => {
   radio.addEventListener("change", () => {
     const mode = document.querySelector('input[name="theme-mode"]:checked').value;
-    document.body.classList.toggle("dark", mode === "dark");
-    try { localStorage.setItem("cu-theme", mode); } catch {}
+    applyTheme(mode, true);
   });
 });
 

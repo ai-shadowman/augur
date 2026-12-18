@@ -476,7 +476,7 @@ run-console-app: ## Run the Code Understanding FastAPI + UI server locally on 12
 	KFP_ROUTE_HOST="$$(oc get route ds-pipeline-dspa -n "$$KFP_NAMESPACE" -o jsonpath='{.spec.host}')" && \
 	: "$${KFP_ROUTE_HOST:?Could not find the ds-pipeline-dspa route in namespace $$KFP_NAMESPACE}" && \
 	export KFP_HOST="https://$$KFP_ROUTE_HOST" && \
-	uv run --project ui --frozen uvicorn --app-dir ui main:app --host 127.0.0.1 --port 8080
+	uv run --project ui --frozen uvicorn --app-dir ui main:app --host 127.0.0.1 --port 8080 --reload --reload-dir ui --reload-dir api --reload-dir workflows/examples/code_understanding/services --reload-dir workflows/examples/code_understanding/utils --reload-exclude ".venv/*"
 
 _deploy-console-app-manifests: ## Internal helper to render and roll out console app manifests
 	@set -a && . $(ENV_FILE) && set +a && \

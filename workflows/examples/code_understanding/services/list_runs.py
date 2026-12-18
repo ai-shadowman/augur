@@ -55,6 +55,7 @@ def list_kfp_runs(
         git_repo = target["git_repo"]
         git_branch = target["git_branch"]
         is_multi = target["multi_repo"]
+        scan_mode = target.get("scan_mode", "")
         project_slug = target["project_slug"]
         project_workspace = target["project_workspace"]
         repos = target["repos"]
@@ -87,6 +88,7 @@ def list_kfp_runs(
                 "git_repo": git_repo,
                 "git_branch": git_branch,
                 "multi_repo": is_multi,
+                "scan_mode": scan_mode,
                 "project_slug": project_slug,
                 "project_workspace": project_workspace,
                 "repos": repos,

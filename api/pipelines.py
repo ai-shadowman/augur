@@ -52,10 +52,51 @@ class TriggerRepoEntry(RepoEntry):
     git_token: str | None = Field(default=None, description="Git token for private repository")
 
 
+class LlmBenchmarkConfig(BaseModel):
+    run_llm_benchmark: bool = Field(
+        default=True,
+        description="Run pre-pipeline GuideLLM concurrency benchmarking (RUN_LLM_BENCHMARK).",
+    )
+    concurrency_levels: str = Field(
+        default="",
+        description="Comma-separated concurrency levels to sweep (GUIDELLM_CONCURRENCY_LEVELS).",
+    )
+    max_seconds: int | None = Field(
+        default=None,
+        ge=1,
+        description="Max seconds per concurrency sweep profile (GUIDELLM_MAX_SECONDS).",
+    )
+    max_requests: int | None = Field(
+        default=None,
+        ge=1,
+        description="Max requests per concurrency sweep profile (GUIDELLM_MAX_REQUESTS).",
+    )
+    prompt_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description="Synthetic prompt token length for GuideLLM (GUIDELLM_PROMPT_TOKENS).",
+    )
+    output_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description="Synthetic output token length for GuideLLM (GUIDELLM_OUTPUT_TOKENS).",
+    )
+    sdg_llm_max_concurrency: int | None = Field(
+        default=None,
+        ge=1,
+        description="Manual Data Generation concurrency override when benchmark is bypassed (SDG_LLM_MAX_CONCURRENCY).",
+    )
+    graphrag_concurrent_requests: int | None = Field(
+        default=None,
+        ge=1,
+        description="Manual GraphRAG concurrency override when benchmark is bypassed (GRAPHRAG_CONCURRENT_REQUESTS).",
+    )
+
+
 class TriggerPipelineRequest(BaseModel):
     repos: list[TriggerRepoEntry] = Field(
         default_factory=list,
-        description="1 repo -> single_repo pipeline; 2+ (or empty on report re-run) -> multi_repo pipeline",
+        description="1 repo -> single_repo pipeline; 2+ -> multi_repo or single_repo_with_context pipeline",
     )
     pipeline_run_id: str = Field(
         default="",
@@ -63,7 +104,19 @@ class TriggerPipelineRequest(BaseModel):
     )
     project_slug: str = Field(
         default="",
-        description="Optional multi-repo project slug; auto-derived from repos if omitted.",
+        description="Optional multi-repo/context project slug; auto-derived from repos if omitted.",
+    )
+    scan_mode: str = Field(
+        default="",
+        description="Optional scan mode: '' (auto single/multi) or 'single-repo-with-context'.",
+    )
+    focal_repo: RepoEntry | None = Field(
+        default=None,
+        description="Focal repository (must appear in repos) when scan_mode='single-repo-with-context'.",
+    )
+    llm_benchmark: LlmBenchmarkConfig | None = Field(
+        default=None,
+        description="Optional GuideLLM concurrency benchmarking and manual concurrency overrides.",
     )
 
 
@@ -72,6 +125,7 @@ class TriggerPipelineResponse(BaseModel):
     run_name: str
     pipeline_name: str
     status: str = "SUBMITTED"
+    scan_mode: str = ""
     project_slug: str = ""
     project_workspace: str = "default"
 
@@ -86,6 +140,7 @@ class RunSummary(BaseModel):
     git_repo: str = ""
     git_branch: str = ""
     multi_repo: bool = False
+    scan_mode: str = ""
     project_slug: str = ""
     project_workspace: str = ""
     repos: list[RepoEntry] = []
@@ -115,8 +170,10 @@ class PipelineStatusResponse(BaseModel):
     current_stage: str = ""
     git_slug: str = ""
     project_slug: str = ""
+    scan_mode: str = ""
     migration_report: str | None = None
     analysis_report: str | None = None
+    overview_report: str | None = None
     evaluation_report: str | None = None
     evaluation_scores: EvaluationScores | None = None
     error: str | None = None
@@ -194,6 +251,16 @@ def trigger_pipeline(
         }
         for r in body.repos
     ]
+    focal_dict = (
+        {"git_repo": body.focal_repo.git_repo, "git_branch": body.focal_repo.git_branch}
+        if body.focal_repo is not None
+        else None
+    )
+    benchmark_dict = (
+        body.llm_benchmark.model_dump(exclude_none=True)
+        if body.llm_benchmark is not None
+        else None
+    )
     try:
         info = submit_pipeline_run(
             repo_dicts,
@@ -201,6 +268,9 @@ def trigger_pipeline(
             workspace=ws,
             pipeline_run_id=body.pipeline_run_id,
             project_slug=body.project_slug,
+            scan_mode=body.scan_mode,
+            focal_repo=focal_dict,
+            llm_benchmark=benchmark_dict,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -212,6 +282,7 @@ def trigger_pipeline(
         job_id=info["job_id"],
         run_name=info["run_name"],
         pipeline_name=info["pipeline_name"],
+        scan_mode=info.get("scan_mode", ""),
         project_slug=info.get("project_slug", ""),
         project_workspace=info.get("project_workspace", ws or "default"),
     )
@@ -225,6 +296,7 @@ def _build_status_response(
     git_branch: str = "main",
     multi_repo: bool = False,
     project_slug: str = "",
+    scan_mode: str = "",
     lowercase_status: bool = False,
 ) -> PipelineStatusResponse:
     current_stage = ""
@@ -233,6 +305,8 @@ def _build_status_response(
             info = get_run_info(job_id, namespace=ns)
             state = info["state"]
             current_stage = str(info.get("current_stage") or "")
+            if not scan_mode:
+                scan_mode = str(info.get("scan_mode") or "")
             if not git_repo and not multi_repo and not project_slug:
                 git_repo = info.get("git_repo", "")
                 git_branch = info.get("git_branch", "main")
@@ -255,6 +329,7 @@ def _build_status_response(
         "status": norm_status,
         "current_stage": current_stage,
         "project_slug": project_slug,
+        "scan_mode": scan_mode,
     }
 
     if state in ("SUCCEEDED", "SKIPPED"):
@@ -267,6 +342,7 @@ def _build_status_response(
                 workspace=ws,
                 project_slug=project_slug,
                 pipeline_run_id=job_id,
+                scan_mode=scan_mode,
             )
             resp.update(reports)
         except Exception as exc:
@@ -286,6 +362,7 @@ def get_pipeline_run_detail(
     git_branch: str = Query(default="main"),
     multi_repo: bool = Query(default=False),
     project_slug: str = Query(default=""),
+    scan_mode: str = Query(default=""),
 ) -> PipelineStatusResponse:
     """Return run status (lowercase for UI polling) and reports from MLflow."""
     ns = get_active_namespace(request)
@@ -298,6 +375,7 @@ def get_pipeline_run_detail(
         git_branch=git_branch,
         multi_repo=multi_repo,
         project_slug=project_slug,
+        scan_mode=scan_mode,
         lowercase_status=True,
     )
 
@@ -310,6 +388,7 @@ def get_pipeline_status(
     git_branch: str = Query(default="main", description="Branch (for single-repo report lookup)"),
     multi_repo: bool = Query(default=False, description="True for multi-repo runs"),
     project_slug: str = Query(default="", description="Optional project slug for multi-repo runs"),
+    scan_mode: str = Query(default="", description="Optional scan mode ('single-repo-with-context')"),
 ) -> PipelineStatusResponse:
     """Return the KFP run status and, when SUCCEEDED, the reports from MLflow."""
     ns = get_active_namespace(request)
@@ -322,6 +401,7 @@ def get_pipeline_status(
         git_branch=git_branch,
         multi_repo=multi_repo,
         project_slug=project_slug,
+        scan_mode=scan_mode,
         lowercase_status=False,
     )
 

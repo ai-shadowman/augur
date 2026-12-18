@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from kfp import dsl
 from utils.kubeflow_utils import compile_all_and_exit, setup_logging
+from utils.llm_benchmark import apply_benchmark_env_overrides
 from utils.pipeline_utils import uses_kfp
 from utils.repo_catalog import SCAN_MODE
 
@@ -45,6 +46,14 @@ def single_repo_pipeline(
     multi_repo: bool = False,
     pipeline_run_id: str = "",
     project_workspace: str = "",
+    run_llm_benchmark: str = "",
+    guidellm_concurrency_levels: str = "",
+    guidellm_max_seconds: int = 0,
+    guidellm_max_requests: int = 0,
+    guidellm_prompt_tokens: int = 0,
+    guidellm_output_tokens: int = 0,
+    sdg_llm_max_concurrency: int = 0,
+    graphrag_concurrent_requests: int = 0,
 ):
     if uses_kfp():
         data_generation_task = DataGenerationPipeline.run(
@@ -55,6 +64,13 @@ def single_repo_pipeline(
             multi_repo=multi_repo,
             pipeline_run_id=pipeline_run_id,
             project_workspace=project_workspace,
+            run_llm_benchmark=run_llm_benchmark,
+            guidellm_concurrency_levels=guidellm_concurrency_levels,
+            guidellm_max_seconds=guidellm_max_seconds,
+            guidellm_max_requests=guidellm_max_requests,
+            guidellm_prompt_tokens=guidellm_prompt_tokens,
+            guidellm_output_tokens=guidellm_output_tokens,
+            sdg_llm_max_concurrency=sdg_llm_max_concurrency,
         )
         indexing_task = IndexingPipeline.run(
             codebase_dir=data_generation_task.output,
@@ -63,6 +79,7 @@ def single_repo_pipeline(
             multi_repo=multi_repo,
             pipeline_run_id=pipeline_run_id,
             project_workspace=project_workspace,
+            graphrag_concurrent_requests=graphrag_concurrent_requests,
         )
         AnalysisPipeline.run(
             graphrag_dir=indexing_task.output,
@@ -77,6 +94,15 @@ def single_repo_pipeline(
 
         if project_workspace:
             os.environ["PROJECT_WORKSPACE"] = project_workspace
+        apply_benchmark_env_overrides(
+            run_llm_benchmark=run_llm_benchmark,
+            guidellm_concurrency_levels=guidellm_concurrency_levels,
+            guidellm_max_seconds=guidellm_max_seconds,
+            guidellm_max_requests=guidellm_max_requests,
+            guidellm_prompt_tokens=guidellm_prompt_tokens,
+            guidellm_output_tokens=guidellm_output_tokens,
+            sdg_llm_max_concurrency=sdg_llm_max_concurrency,
+        )
 
         git_slug = generate_git_slug(git_repo, git_branch)
         source_path = f"{parent_source_path}/{git_slug}"
@@ -119,12 +145,27 @@ def multi_repo_pipeline(
     runnable_repos: str = "[]",
     project_slug: str = "",
     project_workspace: str = "",
+    run_llm_benchmark: str = "",
+    guidellm_concurrency_levels: str = "",
+    guidellm_max_seconds: int = 0,
+    guidellm_max_requests: int = 0,
+    guidellm_prompt_tokens: int = 0,
+    guidellm_output_tokens: int = 0,
+    sdg_llm_max_concurrency: int = 0,
+    graphrag_concurrent_requests: int = 0,
 ):
     if uses_kfp():
         data_generation_task = DataGenerationPipeline.run_multi_repo(
             pipeline_run_id=pipeline_run_id,
             runnable_repos=runnable_repos,
             project_workspace=project_workspace,
+            run_llm_benchmark=run_llm_benchmark,
+            guidellm_concurrency_levels=guidellm_concurrency_levels,
+            guidellm_max_seconds=guidellm_max_seconds,
+            guidellm_max_requests=guidellm_max_requests,
+            guidellm_prompt_tokens=guidellm_prompt_tokens,
+            guidellm_output_tokens=guidellm_output_tokens,
+            sdg_llm_max_concurrency=sdg_llm_max_concurrency,
         )
         indexing_task = IndexingPipeline.run_multi_repo(
             parent_target_path=parent_target_path,
@@ -132,6 +173,7 @@ def multi_repo_pipeline(
             project_slug=project_slug,
             project_workspace=project_workspace,
             runnable_repos=runnable_repos,
+            graphrag_concurrent_requests=graphrag_concurrent_requests,
         ).after(data_generation_task)
         AnalysisPipeline.run_multi_repo(
             graphrag_dir=indexing_task.outputs["graphrag_dir"],
@@ -143,6 +185,15 @@ def multi_repo_pipeline(
     else:
         if project_workspace:
             os.environ["PROJECT_WORKSPACE"] = project_workspace
+        apply_benchmark_env_overrides(
+            run_llm_benchmark=run_llm_benchmark,
+            guidellm_concurrency_levels=guidellm_concurrency_levels,
+            guidellm_max_seconds=guidellm_max_seconds,
+            guidellm_max_requests=guidellm_max_requests,
+            guidellm_prompt_tokens=guidellm_prompt_tokens,
+            guidellm_output_tokens=guidellm_output_tokens,
+            sdg_llm_max_concurrency=sdg_llm_max_concurrency,
+        )
 
         git_repos = None
         if not pipeline_run_id:
@@ -169,6 +220,14 @@ def single_repo_with_context_pipeline(
     runnable_repos: str = "[]",
     project_slug: str = "",
     project_workspace: str = "",
+    run_llm_benchmark: str = "",
+    guidellm_concurrency_levels: str = "",
+    guidellm_max_seconds: int = 0,
+    guidellm_max_requests: int = 0,
+    guidellm_prompt_tokens: int = 0,
+    guidellm_output_tokens: int = 0,
+    sdg_llm_max_concurrency: int = 0,
+    graphrag_concurrent_requests: int = 0,
 ):
     if uses_kfp():
         check = validate_focal_repo_op(
@@ -180,6 +239,13 @@ def single_repo_with_context_pipeline(
         dg = DataGenerationPipeline.run_multi_repo(
             runnable_repos=runnable_repos,
             project_workspace=project_workspace,
+            run_llm_benchmark=run_llm_benchmark,
+            guidellm_concurrency_levels=guidellm_concurrency_levels,
+            guidellm_max_seconds=guidellm_max_seconds,
+            guidellm_max_requests=guidellm_max_requests,
+            guidellm_prompt_tokens=guidellm_prompt_tokens,
+            guidellm_output_tokens=guidellm_output_tokens,
+            sdg_llm_max_concurrency=sdg_llm_max_concurrency,
         ).after(check)
         # One index of every listed repository, the focal imports of sibling code annotated;
         # the overview report and the focal report both read it.
@@ -191,6 +257,7 @@ def single_repo_with_context_pipeline(
             git_repo=git_repo,
             git_branch=git_branch,
             runnable_repos=runnable_repos,
+            graphrag_concurrent_requests=graphrag_concurrent_requests,
         ).after(dg)
         AnalysisPipeline.run_multi_repo(
             graphrag_dir=idx.outputs["graphrag_dir"],
@@ -210,6 +277,15 @@ def single_repo_with_context_pipeline(
     else:
         if project_workspace:
             os.environ["PROJECT_WORKSPACE"] = project_workspace
+        apply_benchmark_env_overrides(
+            run_llm_benchmark=run_llm_benchmark,
+            guidellm_concurrency_levels=guidellm_concurrency_levels,
+            guidellm_max_seconds=guidellm_max_seconds,
+            guidellm_max_requests=guidellm_max_requests,
+            guidellm_prompt_tokens=guidellm_prompt_tokens,
+            guidellm_output_tokens=guidellm_output_tokens,
+            sdg_llm_max_concurrency=sdg_llm_max_concurrency,
+        )
 
         from utils.code_metrics_tracker import CodeMetricsTracker
         from utils.duration_tracker import DurationTracker

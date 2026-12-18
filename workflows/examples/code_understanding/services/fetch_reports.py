@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 def _discover_run_report_meta(
     loader: DefaultAssetLoader,
     pipeline_run_id: str,
+    expected_multi_repo: bool | None = None,
 ) -> tuple[str, bool] | None:
     """Inspect MLflow runs for ``pipeline_run_id`` / ``kfp_run_id`` to find (git_slug, multi_repo)."""
     if not pipeline_run_id or os.getenv("ASSET_LOADER") != "mlflow":
@@ -41,6 +42,8 @@ def _discover_run_report_meta(
                 raw_slug = str(tags.get("git_slug") or "")
                 cand_slug = "" if raw_slug in ("", "multi-repo", "None") else raw_slug
                 is_multi = str(tags.get("multi_repo", "")).lower() == "true"
+                if expected_multi_repo is not None and is_multi != expected_multi_repo:
+                    continue
                 return cand_slug, is_multi
     except Exception:
         logger.debug("Could not discover report metadata for run %s", pipeline_run_id, exc_info=True)
@@ -78,7 +81,11 @@ def fetch_reports(
         candidate_targets.append(("", True))
 
     if pipeline_run_id:
-        discovered = _discover_run_report_meta(loader, pipeline_run_id)
+        discovered = _discover_run_report_meta(
+            loader,
+            pipeline_run_id,
+            expected_multi_repo=use_multi_repo if (git_repo or multi_repo or project_slug) else None,
+        )
         if discovered and discovered not in candidate_targets:
             candidate_targets.insert(0, discovered)
             if not git_slug and discovered[0]:

@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 _ACTIVE_RUN_STATES = frozenset({"RUNNING", "IN_PROGRESS", "PENDING", "QUEUED"})
 
 _LEAF_STAGE_MAP: dict[str, tuple[int, str]] = {
+    "validate-focal-repo-op": (5, "Validating Focal Repo"),
     "benchmark-llm-op": (10, "Data Generation (LLM Benchmark)"),
     "get-repo-list-op": (15, "Data Generation (Loading Repos)"),
     "prepare-environment-op": (20, "Data Generation (Cloning Repo)"),
@@ -37,6 +38,7 @@ _WRAPPER_NAMES = frozenset(
         "",
         "root",
         "single-repo-pipeline",
+        "single-repo-with-context-pipeline",
         "multi-repo-pipeline",
         "single-repo",
         "multi-repo",
@@ -328,18 +330,29 @@ def extract_run_target(
     git_branch = str(params.get("git_branch") or "main") if git_repo else ""
     project_slug = str(params.get("project_slug") or "")
     project_workspace = str(params.get("project_workspace") or "")
-    is_single = display_lower.startswith("single_repo") or display_lower.startswith("single-repo")
+    is_context = (
+        display_lower.startswith("single_repo_with_context")
+        or display_lower.startswith("single-repo-with-context")
+        or bool(git_repo and params.get("runnable_repos"))
+    )
+    scan_mode = "single-repo-with-context" if is_context else ""
+    is_single = not is_context and (
+        display_lower.startswith("single_repo") or display_lower.startswith("single-repo")
+    )
     is_multi = (
-        display_lower.startswith("multi_repo")
-        or display_lower.startswith("multi-repo")
-        or (not git_repo and not is_single)
+        not is_context
+        and (
+            display_lower.startswith("multi_repo")
+            or display_lower.startswith("multi-repo")
+            or (not git_repo and not is_single)
+        )
     )
     if include_env_repo and not is_multi and not git_repo:
         git_repo = os.getenv("GIT_REPO", "")
         git_branch = str(params.get("git_branch") or os.getenv("GIT_BRANCH", "main") or "main")
 
     repos: list[dict[str, str]] = []
-    if is_multi:
+    if is_multi or is_context:
         raw_repos = params.get("runnable_repos", "")
         if raw_repos:
             try:
@@ -370,6 +383,7 @@ def extract_run_target(
         "git_repo": git_repo,
         "git_branch": git_branch,
         "multi_repo": is_multi,
+        "scan_mode": scan_mode,
         "project_slug": project_slug,
         "project_workspace": project_workspace,
         "repos": repos,
@@ -404,6 +418,7 @@ def get_kfp_run_info(job_id: str, namespace: str | None = None) -> dict[str, Any
         "git_repo": target["git_repo"],
         "git_branch": target["git_branch"] or "main",
         "multi_repo": target["multi_repo"],
+        "scan_mode": target.get("scan_mode", ""),
         "project_slug": target["project_slug"],
         "project_workspace": target["project_workspace"],
     }

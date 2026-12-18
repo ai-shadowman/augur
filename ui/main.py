@@ -247,12 +247,39 @@ def api_health(request: Request) -> dict[str, str]:
     }
 
 
+def _read_int_env(name: str, default: int | None) -> int | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def _llm_benchmark_defaults() -> dict:
+    run_raw = os.environ.get("RUN_LLM_BENCHMARK", "true").strip().lower()
+    return {
+        "run_llm_benchmark": run_raw not in ("false", "0", "no", "off"),
+        "concurrency_levels": os.environ.get("GUIDELLM_CONCURRENCY_LEVELS", "1,2,4,8,16,20,25,32,40,50").strip()
+        or "1,2,4,8,16,20,25,32,40,50",
+        "max_seconds": _read_int_env("GUIDELLM_MAX_SECONDS", 20),
+        "max_requests": _read_int_env("GUIDELLM_MAX_REQUESTS", 16),
+        "prompt_tokens": _read_int_env("GUIDELLM_PROMPT_TOKENS", 512),
+        "output_tokens": _read_int_env("GUIDELLM_OUTPUT_TOKENS", 256),
+        "sdg_llm_max_concurrency": _read_int_env("SDG_LLM_MAX_CONCURRENCY", None),
+        "graphrag_concurrent_requests": _read_int_env("GRAPHRAG_CONCURRENT_REQUESTS", None),
+    }
+
+
 @app.get("/api/status", tags=["cluster"])
 def api_status(request: Request) -> dict:
     return {
         "ok": True,
         "namespace": get_active_namespace(request),
         "workspace": get_active_workspace(request),
+        "llm_benchmark_defaults": _llm_benchmark_defaults(),
     }
 
 

@@ -26,7 +26,8 @@ def graphrag_indexing_op(codebase_dir: Input[Dataset],
                           graphrag_dir: Output[Dataset], result: Output[Metrics],
                           git_repo: str = "", git_branch: str = "", multi_repo: bool = False,
                           pipeline_run_id: str = "", project_slug: str = "",
-                          project_workspace: str = "", scan_mode: str = ""):
+                          project_workspace: str = "", scan_mode: str = "",
+                          graphrag_concurrent_requests: int = 0):
 
     import logging
     import os
@@ -36,6 +37,8 @@ def graphrag_indexing_op(codebase_dir: Input[Dataset],
 
     if project_workspace:
         os.environ["PROJECT_WORKSPACE"] = project_workspace
+    if graphrag_concurrent_requests and int(graphrag_concurrent_requests) > 0:
+        os.environ["GRAPHRAG_CONCURRENT_REQUESTS"] = str(int(graphrag_concurrent_requests))
     if pipeline_run_id:
         with write_to_output_artifact(graphrag_dir):
             pass
@@ -242,7 +245,8 @@ def run_indexing_multi_repo_op(parent_target_path: str,
                                 project_workspace: str = "",
                                 scan_mode: str = "",
                                 git_repo: str = "",
-                                git_branch: str = "", runnable_repos: str = "[]"):
+                                git_branch: str = "", runnable_repos: str = "[]",
+                                graphrag_concurrent_requests: int = 0):
     """Runs GraphRAG indexing and evaluation across the combined multi-repo codebase."""
 
     import logging
@@ -255,6 +259,8 @@ def run_indexing_multi_repo_op(parent_target_path: str,
 
     if project_workspace:
         os.environ["PROJECT_WORKSPACE"] = project_workspace
+    if graphrag_concurrent_requests and int(graphrag_concurrent_requests) > 0:
+        os.environ["GRAPHRAG_CONCURRENT_REQUESTS"] = str(int(graphrag_concurrent_requests))
     if pipeline_run_id:
         with write_to_output_artifact(graphrag_dir):
             pass
@@ -314,6 +320,7 @@ def _run_pipeline(
     project_slug: str = "",
     project_workspace: str = "",
     scan_mode: str = "",
+    graphrag_concurrent_requests: int = 0,
 ) -> Dataset:
 
     task = graphrag_indexing_op(
@@ -325,6 +332,7 @@ def _run_pipeline(
         project_slug=project_slug,
         project_workspace=project_workspace,
         scan_mode=scan_mode,
+        graphrag_concurrent_requests=graphrag_concurrent_requests,
     )
 
     graphrag_evaluation_op(
